@@ -36,10 +36,11 @@ public sealed class LearningPipelineTests
         var aLevel = SubjectNormalizer.GetKnownSubjects("A LEVEL");
 
         Assert.Contains("Science", g2);
-        Assert.DoesNotContain("Business Studies", g2);
+        Assert.Contains("Business Studies", g2);
+        Assert.Contains("Economics", g2);
         Assert.Contains("Business Studies", g3);
         Assert.Contains("Economics", g3);
-        Assert.DoesNotContain("Science", g3);
+        Assert.Contains("Science", g3);
         Assert.Contains("H1 Economics", aLevel);
         Assert.Contains("H2 Principles of Accounting", aLevel);
         Assert.DoesNotContain("Business Studies", aLevel);
