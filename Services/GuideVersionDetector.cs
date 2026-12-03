@@ -5,6 +5,15 @@ namespace AcceptanceFormExtractor.Services;
 /// <summary>Identifies only guide variants supported by their printed catalog markers.</summary>
 public static class GuideVersionDetector
 {
+    public static bool HasCatalogHeader(string? text)
+    {
+        // OCR can emit table columns in different orders.
+        var compact = Regex.Replace((text ?? "").ToUpperInvariant(), @"[^A-Z]", "");
+        return compact.Contains("CORESUBJECT", StringComparison.Ordinal) &&
+               compact.Contains("ELECTIVE", StringComparison.Ordinal) &&
+               compact.Contains("CHOICE", StringComparison.Ordinal);
+    }
+
     public static string Detect(string? text)
     {
         var compact = Regex.Replace((text ?? "").ToUpperInvariant(), @"[^A-Z0-9]+", " ");

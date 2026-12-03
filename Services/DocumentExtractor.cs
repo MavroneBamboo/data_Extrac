@@ -323,9 +323,16 @@ public sealed class DocumentExtractor
                 var applicant = IsFormStart(embedded) || IsFormStart(recognized);
                 var guide = GuideVersionDetector.Detect(embedded);
                 if (guide == "unresolved") guide = GuideVersionDetector.Detect(recognized);
-                if (!applicant && guide != "unresolved")
+                var guideHeader = GuideVersionDetector.HasCatalogHeader(embedded) || GuideVersionDetector.HasCatalogHeader(recognized);
+                if (!applicant && !guideHeader && renderedPdf is not null && ocr is not null)
                 {
-                    documentGuideVersion = guide;
+                    var header = await RecognizePageHeaderAsync(renderedPdf, ocr, pageNo - 1, token);
+                    applicant = IsFormStart(header);
+                    guideHeader = GuideVersionDetector.HasCatalogHeader(header);
+                }
+                if (!applicant && (guide != "unresolved" || guideHeader))
+                {
+                    if (guide != "unresolved") documentGuideVersion = guide;
                     log.Write($"PDF page {pageNo}/{count}: subject guide skipped.");
                     progress?.Report(new ExtractionProgress((int)Math.Round(pageNo * 60.0 / count), $"Reading PDF page {pageNo:N0} of {count:N0}"));
                     continue;
@@ -442,6 +449,24 @@ public sealed class DocumentExtractor
         var result = await ocr.RecognizeAsync(bitmap);
         token.ThrowIfCancellationRequested();
         return new RecognizedPage(result.Text ?? "", ExtractSpatialFields(result, bitmap.PixelWidth, bitmap.PixelHeight));
+    }
+
+    private static async Task<string> RecognizePageHeaderAsync(WindowsPdfDocument pdf, OcrEngine ocr, int pageIndex, CancellationToken token)
+    {
+        using var page = pdf.GetPage((uint)pageIndex);
+        using var stream = new InMemoryRandomAccessStream();
+        var width = Math.Min(2000u, OcrEngine.MaxImageDimension);
+        await page.RenderToStreamAsync(stream, new Windows.Data.Pdf.PdfPageRenderOptions { DestinationWidth = width });
+        token.ThrowIfCancellationRequested();
+        stream.Seek(0);
+        var decoder = await BitmapDecoder.CreateAsync(stream);
+        var transform = new BitmapTransform
+        {
+            Bounds = new BitmapBounds { X = 0, Y = 0, Width = decoder.PixelWidth, Height = (uint)(decoder.PixelHeight * 0.31) }
+        };
+        using var bitmap = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+            transform, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+        return (await ocr.RecognizeAsync(bitmap)).Text ?? "";
     }
 
     private static async Task<string> RecognizeCourseOfferedCellAsync(WindowsPdfDocument pdf, OcrEngine ocr, int pageIndex, CancellationToken token)
