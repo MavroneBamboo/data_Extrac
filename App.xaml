@@ -1,0 +1,7 @@
+<Application x:Class="AcceptanceFormExtractor.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Application.Resources>
+    <SolidColorBrush x:Key="Canvas" Color="#F3F6FB"/><SolidColorBrush x:Key="Ink" Color="#18243A"/><SolidColorBrush x:Key="Muted" Color="#64748B"/><SolidColorBrush x:Key="Line" Color="#DCE4EF"/><SolidColorBrush x:Key="Blue" Color="#2856D8"/>
+    <Style TargetType="Button"><Setter Property="Padding" Value="14,9"/><Setter Property="BorderThickness" Value="0"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Cursor" Value="Hand"/></Style>
+    <Style TargetType="DataGridColumnHeader"><Setter Property="Background" Value="#F5F7FB"/><Setter Property="Foreground" Value="#53627A"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Padding" Value="10,9"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/></Style>
+  </Application.Resources>
+</Application>

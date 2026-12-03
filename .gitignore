@@ -1,0 +1,11 @@
+bin/
+obj/
+publish/
+artifacts/
+.nuget/
+.ocr-venv/
+.vs/
+__pycache__/
+*.py[cod]
+*.user
+*.suo

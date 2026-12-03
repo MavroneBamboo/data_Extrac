@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseAppHost>true</UseAppHost>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\AcceptanceFormExtractor.ico</ApplicationIcon>
+    <AssemblyName>AcceptanceFormExtractor</AssemblyName>
+    <RootNamespace>AcceptanceFormExtractor</RootNamespace>
+    <Version>2.2.29</Version>
+    <AssemblyVersion>2.2.29.0</AssemblyVersion>
+    <FileVersion>2.2.29.0</FileVersion>
+    <InformationalVersion>2.2.29-progress-feedback</InformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="DocumentFormat.OpenXml" Version="3.1.1" />
+    <PackageReference Include="PdfPig" Version="0.1.9" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="tools/**/*.cs" />
+    <Compile Remove="tests/**/*.cs" />
+    <None Include="tools/subject_ocr/worker.py" Link="subject-ocr/worker.py" CopyToPublishDirectory="PreserveNewest" />
+    <Resource Include="Assets\AcceptanceFormExtractor.ico" />
+  </ItemGroup>
+  <Target Name="PackageOfflineSubjectOcr" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\tools\subject_ocr\package.ps1&quot; -PublishDirectory &quot;$(PublishDir).&quot;" />
+    <Error Condition="!Exists('$(PublishDir)subject-ocr\python\python.exe') Or !Exists('$(PublishDir)subject-ocr\python\python313.dll') Or !Exists('$(PublishDir)subject-ocr\worker.py') Or !Exists('$(PublishDir)subject-ocr\models\en_PP-OCRv5_mobile_rec\inference.json') Or !Exists('$(PublishDir)subject-ocr\models\en_PP-OCRv5_mobile_rec\inference.pdiparams')" Text="Offline subject OCR package is incomplete. See tools/subject_ocr/package.ps1 output." />
+  </Target>
+</Project>
