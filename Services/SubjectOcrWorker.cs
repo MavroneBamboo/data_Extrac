@@ -9,8 +9,7 @@ public interface ISubjectOcrRecognizer
 {
     Task<IReadOnlyDictionary<int, SubjectPageResult>> RecognizeAsync(
         string pdfPath, IReadOnlyCollection<int> pageNumbers, CancellationToken token,
-        IReadOnlyDictionary<int, int[]>? evidenceRows = null,
-        IProgress<int>? pageProgress = null);
+        IReadOnlyDictionary<int, int[]>? evidenceRows = null);
 }
 
 public sealed class SubjectOcrWorker : ISubjectOcrRecognizer
@@ -24,10 +23,15 @@ public sealed class SubjectOcrWorker : ISubjectOcrRecognizer
     }
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public async Task<IReadOnlyDictionary<int, SubjectPageResult>> RecognizeAsync(
+    public Task<IReadOnlyDictionary<int, SubjectPageResult>> RecognizeAsync(
+        string pdfPath, IReadOnlyCollection<int> pageNumbers, CancellationToken token,
+        IReadOnlyDictionary<int, int[]>? evidenceRows = null) =>
+        RecognizeWithProgressAsync(pdfPath, pageNumbers, token, evidenceRows);
+
+    public async Task<IReadOnlyDictionary<int, SubjectPageResult>> RecognizeWithProgressAsync(
         string pdfPath, IReadOnlyCollection<int> pageNumbers, CancellationToken token,
         IReadOnlyDictionary<int, int[]>? evidenceRows = null,
-        IProgress<int>? pageProgress = null)
+        IProgress<ExtractionProgress>? progress = null)
     {
         var baseDirectory = _runtimeDirectory;
         var python = Path.Combine(baseDirectory, "python", "python.exe");
@@ -42,6 +46,7 @@ public sealed class SubjectOcrWorker : ISubjectOcrRecognizer
         var result = new Dictionary<int, SubjectPageResult>();
         var failedPages = 0;
         var pagesWithoutGrid = 0;
+        var batchIndex = 0;
         foreach (var batch in pageNumbers.Order().Chunk(20))
         {
             var start = new ProcessStartInfo(python)
@@ -97,7 +102,9 @@ public sealed class SubjectOcrWorker : ISubjectOcrRecognizer
                         page.DecisionEvidenceBox,
                         page.Rows.Where(row => !string.IsNullOrEmpty(row.EvidencePng)).ToDictionary(row => row.Row, row => row.EvidencePng),
                         page.DecisionEvidencePng);
-                    pageProgress?.Report(result.Count);
+                    var completed = Math.Min(pageNumbers.Count, result.Count);
+                    progress?.Report(new ExtractionProgress((int)Math.Round(completed * 100.0 / Math.Max(1, pageNumbers.Count)),
+                        $"Reading handwritten subjects {completed:N0} of {pageNumbers.Count:N0} forms"));
                 }
                 catch (JsonException)
                 {
@@ -106,6 +113,10 @@ public sealed class SubjectOcrWorker : ISubjectOcrRecognizer
             }
             await process.WaitForExitAsync(token);
             var error = await errorTask;
+            var completedAfterBatch = Math.Min(pageNumbers.Count, (batchIndex * 20) + batch.Length);
+            progress?.Report(new ExtractionProgress((int)Math.Round(completedAfterBatch * 100.0 / Math.Max(1, pageNumbers.Count)),
+                $"Reading handwritten subjects {completedAfterBatch:N0} of {pageNumbers.Count:N0} forms"));
+            batchIndex++;
             if (process.ExitCode != 0)
                 _log.Write($"Offline handwriting OCR stopped in page batch {batch[0]}-{batch[^1]} (exit {process.ExitCode}); retained {result.Keys.Count(page => page >= batch[0] && page <= batch[^1]):N0}/{batch.Length:N0} page result(s); {SummarizeError(error)}.");
         }

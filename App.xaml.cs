@@ -10,7 +10,7 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        if ((e.Args.Length >= 4 && e.Args[0] == "--export-json") || (e.Args.Length >= 4 && e.Args[0] == "--prison-number-pages") || (e.Args.Length >= 3 && e.Args[0] == "--aggregate") || (e.Args.Length >= 4 && e.Args[0] == "--lookup") || (e.Args.Length >= 4 && e.Args[0] == "--page-course") || (e.Args.Length >= 4 && e.Args[0] == "--course-crops") || (e.Args.Length >= 3 && e.Args[0] == "--name-count") || (e.Args.Length >= 3 && e.Args[0] == "--missing-name-pages") || (e.Args.Length >= 3 && e.Args[0] == "--subject-counts"))
+        if ((e.Args.Length >= 3 && e.Args[0] == "--aggregate") || (e.Args.Length >= 4 && e.Args[0] == "--lookup") || (e.Args.Length >= 4 && e.Args[0] == "--page-course") || (e.Args.Length >= 4 && e.Args[0] == "--course-crops") || (e.Args.Length >= 3 && e.Args[0] == "--name-count") || (e.Args.Length >= 3 && e.Args[0] == "--missing-name-pages") || (e.Args.Length >= 3 && e.Args[0] == "--subject-counts") || (e.Args.Length >= 4 && e.Args[0] == "--export-json") || (e.Args.Length >= 4 && e.Args[0] == "--prison-number-pages"))
         {
             try
             {
@@ -22,7 +22,8 @@ public partial class App : Application
                         : e.Args[2].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                             .Select(int.Parse).ToArray();
                     var prisonNumbers = await extractor.ExtractPrisonNumbersAsync(e.Args[1], CancellationToken.None, pages);
-                    await File.WriteAllTextAsync(e.Args[3], JsonSerializer.Serialize(prisonNumbers, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
+                    await File.WriteAllTextAsync(e.Args[3], JsonSerializer.Serialize(prisonNumbers,
+                        new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
                     Shutdown();
                     return;
                 }
@@ -39,12 +40,14 @@ public partial class App : Application
                         record.SubjectChoices,
                         CoreSubjects = record.SubjectChoices
                             .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                            .Select(SubjectNormalizer.Normalize)
+                            .Select((value, index) => SubjectNormalizer.Normalize(value,
+                                record.CourseOffered, index + 1, record.GuideVersion))
                             .Where(subject => subject is not null && SubjectNormalizer.Category(subject, record.CourseOffered) == "Core")
                             .Distinct(StringComparer.OrdinalIgnoreCase)
                             .ToArray()
                     });
-                    await File.WriteAllTextAsync(e.Args[2], JsonSerializer.Serialize(exportRecords, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
+                    await File.WriteAllTextAsync(e.Args[2], JsonSerializer.Serialize(exportRecords,
+                        new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
                     Shutdown();
                     return;
                 }

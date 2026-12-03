@@ -1,8 +1,15 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using System.Windows.Data;
 using Microsoft.Win32;
 using AcceptanceFormExtractor.Models;
 using AcceptanceFormExtractor.Services;
@@ -18,17 +25,96 @@ public partial class MainWindow : Window
     private readonly CorrectionLearningStore _learningStore = new();
     private readonly string _dataPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "AcceptanceFormExtractor", "records.json");
+    private ICollectionView? _recordsView;
     private bool _isProcessing;
     private CancellationTokenSource? _regressionDebounce;
     private int _debouncedCorrectionCount;
+    private IntPtr _lastMonitor;
+    private bool _adjustingMonitorBounds;
+
+    private enum ReviewNavigation { Stop, Previous, Next }
 
     public MainWindow()
     {
         InitializeComponent();
+        Loaded += (_, _) => FitToCurrentMonitor();
+        LocationChanged += MainWindow_LocationChanged;
+        var release = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        VersionText.Text = $"v{release?.Split('+', 2)[0] ?? "2.0.0"}";
         _extractor = new DocumentExtractor(_log);
         DataContext = this;
+        _recordsView = CollectionViewSource.GetDefaultView(Records);
+        _recordsView.Filter = RecordSearchFilter;
+        RecordsGrid.ItemsSource = _recordsView;
         LoadSavedRecords();
         RefreshDashboard();
+        _ = BuildReviewerSuggestionModelAtStartupAsync();
+    }
+
+    private void MainWindow_LocationChanged(object? sender, EventArgs e)
+    {
+        if (_adjustingMonitorBounds || !IsLoaded) return;
+        Dispatcher.BeginInvoke(FitToCurrentMonitor, DispatcherPriority.Background);
+    }
+
+    private void FitToCurrentMonitor()
+    {
+        if (!IsLoaded || _adjustingMonitorBounds) return;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        var monitor = MonitorFromWindow(hwnd, MonitorDefaultToNearest);
+        if (monitor == IntPtr.Zero || monitor == _lastMonitor) return;
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(monitor, ref info)) return;
+
+        var transform = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+        var topLeft = transform.Transform(new Point(info.Work.Left, info.Work.Top));
+        var bottomRight = transform.Transform(new Point(info.Work.Right, info.Work.Bottom));
+        var workWidth = Math.Max(1, bottomRight.X - topLeft.X);
+        var workHeight = Math.Max(1, bottomRight.Y - topLeft.Y);
+
+        _adjustingMonitorBounds = true;
+        try
+        {
+            MinWidth = Math.Min(780, workWidth);
+            MinHeight = Math.Min(560, workHeight);
+            MaxWidth = workWidth;
+            MaxHeight = workHeight;
+            if (Width > workWidth) Width = workWidth;
+            if (Height > workHeight) Height = workHeight;
+            Left = Math.Clamp(Left, topLeft.X, Math.Max(topLeft.X, bottomRight.X - Width));
+            Top = Math.Clamp(Top, topLeft.Y, Math.Max(topLeft.Y, bottomRight.Y - Height));
+            _lastMonitor = monitor;
+        }
+        finally { _adjustingMonitorBounds = false; }
+    }
+
+    private const uint MonitorDefaultToNearest = 2;
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    private struct MonitorInfo
+    {
+        public int Size;
+        public NativeRect Monitor;
+        public NativeRect Work;
+        public uint Flags;
     }
 
     private void ChooseFiles_Click(object sender, RoutedEventArgs e)
@@ -82,14 +168,12 @@ public partial class MainWindow : Window
 
         _isProcessing = true;
         ProcessButton.IsEnabled = ChooseFilesButton.IsEnabled = ChooseFolderButton.IsEnabled = false;
-        ExtractionProgressBar.IsIndeterminate = false;
-        ExtractionProgressBar.Value = 0;
-        ProgressPercentText.Text = "0%";
-        ProgressLabel.Text = "Preparing extraction";
+        ExtractionProgressPanel.Visibility = Visibility.Visible;
         var ok = 0;
         var failed = 0;
         var skipped = 0;
         var paths = _files.ToArray();
+        SetExtractionProgress(0, paths.Length, new ExtractionProgress(0, "Preparing extraction"));
         try
         {
             var pagesPerForm = (PagesPerFormBox.SelectedItem as ComboBoxItem)?.Tag is string tag && int.TryParse(tag, out var parsed) ? parsed : 0;
@@ -104,54 +188,51 @@ public partial class MainWindow : Window
                     var answer = MessageBox.Show(this,
                         $"This document already has {priorRecords.Count:N0} saved form record(s). Reprocessing will replace them and discard any manual edits to those records. Continue?",
                         "Replace saved extraction?", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-                    if (answer != MessageBoxResult.Yes) { skipped++; continue; }
+                    if (answer != MessageBoxResult.Yes)
+                    {
+                        skipped++;
+                        SetExtractionProgress(documentIndex, paths.Length, new ExtractionProgress(100, "Document skipped"));
+                        continue;
+                    }
                 }
                 try
                 {
-                    var fileIndex = documentIndex;
-                    var extractionProgress = new Progress<ExtractionProgress>(update =>
-                    {
-                        var overallPercent = Math.Clamp((fileIndex + update.Percent / 100d) * 100d / paths.Length, 0, 100);
-                        ExtractionProgressBar.IsIndeterminate = update.IsIndeterminate && paths.Length == 1;
-                        ExtractionProgressBar.Value = overallPercent;
-                        ProgressPercentText.Text = $"{overallPercent:0}%";
-                        ProgressLabel.Text = paths.Length == 1
-                            ? update.Stage
-                            : $"Document {fileIndex + 1:N0} of {paths.Length:N0} · {update.Stage}";
-                        StatusText.Text = ProgressLabel.Text;
-                    });
-                    var extracted = await _extractor.ExtractAsync(path, pagesPerForm, CancellationToken.None, extractionProgress);
+                    SetExtractionProgress(documentIndex, paths.Length, new ExtractionProgress(0, $"Starting document {documentIndex + 1:N0} of {paths.Length:N0}"));
+                    var documentProgress = new Progress<ExtractionProgress>(item => SetExtractionProgress(documentIndex, paths.Length, item));
+                    var extracted = await _extractor.ExtractAsync(path, pagesPerForm, CancellationToken.None, documentProgress);
+                    var learnedSuggestions = extracted.Sum(SubjectNormalizer.ApplyAutomaticSuggestions);
                     var recalled = 0;
                     foreach (var record in extracted)
                         recalled += await _learningStore.ApplyExactSourceCorrectionsAsync(record);
                     foreach (var previous in priorRecords) Records.Remove(previous);
                     foreach (var record in extracted) Records.Add(record);
                     ok++;
-                    _log.Write($"Document processed: {extension}; {extracted.Count} form(s) found; {recalled} exact-source reviewer correction(s) recalled; methods: {string.Join(", ", extracted.Select(r => r.ExtractionMethod).Distinct())}.");
+                    _log.Write($"Document processed: {extension}; {extracted.Count} form(s) found; {learnedSuggestions} high-confidence learned subject suggestion(s) applied; {recalled} exact-source reviewer correction(s) recalled; methods: {string.Join(", ", extracted.Select(r => r.ExtractionMethod).Distinct())}.");
                     var offeredCounts = new[] { "G1", "G2", "G3", "A LEVEL" }.Select(code => $"{code} {extracted.Count(r => r.CourseOffered.Equals(code, StringComparison.OrdinalIgnoreCase))}");
                     var otherOrMissing = extracted.Count(r => r.CourseOffered is not ("G1" or "G2" or "G3" or "A LEVEL"));
                     var decisionsRead = extracted.Count(r => r.AcceptanceDecision is "Accept" or "Reject");
                     var acceptCount = extracted.Count(r => r.AcceptanceDecision == "Accept");
                     var rejectCount = extracted.Count(r => r.AcceptanceDecision == "Reject");
-                    _log.Write($"Field completeness (count only): name {extracted.Count(r => !string.IsNullOrWhiteSpace(r.StudentName))}/{extracted.Count}; prison number {extracted.Count(r => !string.IsNullOrWhiteSpace(r.PrisonNumber))}/{extracted.Count}; unit {extracted.Count(r => !string.IsNullOrWhiteSpace(r.CorrectionalUnit))}/{extracted.Count}; course applied {extracted.Count(r => !string.IsNullOrWhiteSpace(r.CourseApplied))}/{extracted.Count}; course offered {extracted.Count(r => !string.IsNullOrWhiteSpace(r.CourseOffered))}/{extracted.Count} ({string.Join(", ", offeredCounts)}; other/missing {otherOrMissing}); subjects {extracted.Count(r => !string.IsNullOrWhiteSpace(r.SubjectChoices))}/{extracted.Count}; decision read {decisionsRead}/{extracted.Count} (accept {acceptCount}; reject {rejectCount}; needs review {extracted.Count - decisionsRead}).");
+                    _log.Write($"Field completeness (count only): institution {extracted.Count(r => !string.IsNullOrWhiteSpace(r.Institution))}/{extracted.Count}; unit {extracted.Count(r => !string.IsNullOrWhiteSpace(r.CorrectionalUnit))}/{extracted.Count}; name {extracted.Count(r => !string.IsNullOrWhiteSpace(r.StudentName))}/{extracted.Count}; prison number {extracted.Count(r => !string.IsNullOrWhiteSpace(r.PrisonNumber))}/{extracted.Count}; course applied {extracted.Count(r => !string.IsNullOrWhiteSpace(r.CourseApplied))}/{extracted.Count}; course offered {extracted.Count(r => !string.IsNullOrWhiteSpace(r.CourseOffered))}/{extracted.Count} ({string.Join(", ", offeredCounts)}; other/missing {otherOrMissing}); subjects {extracted.Count(r => !string.IsNullOrWhiteSpace(r.SubjectChoices))}/{extracted.Count}; decision read {decisionsRead}/{extracted.Count} (accept {acceptCount}; reject {rejectCount}; needs review {extracted.Count - decisionsRead}).");
                     _files.RemoveAll(item => string.Equals(Path.GetFullPath(item), fullPath, StringComparison.OrdinalIgnoreCase));
                     InputSummary.Text = _files.Count == 0 ? "No files selected" : $"{_files.Count:N0} document(s) queued";
                     SaveRecords();
                     RefreshDashboard();
+                    SetExtractionProgress(documentIndex, paths.Length, new ExtractionProgress(100, $"Finished document {documentIndex + 1:N0} of {paths.Length:N0}"));
                 }
                 catch (Exception ex)
                 {
                     failed++;
+                    SetExtractionProgress(documentIndex, paths.Length, new ExtractionProgress(100, $"Could not process document {documentIndex + 1:N0} of {paths.Length:N0}"));
                     _log.Write($"Document processing failed: {extension}; {ex.GetType().Name}.");
                 }
             }
             SaveRecords();
             RefreshDashboard();
-            StatusText.Text = $"Finished: {ok:N0} document(s) processed, {failed:N0} failed, {skipped:N0} skipped, {Records.Count:N0} student form(s) in the dashboard.";
-            ExtractionProgressBar.IsIndeterminate = false;
             ExtractionProgressBar.Value = 100;
-            ProgressPercentText.Text = "100%";
-            ProgressLabel.Text = $"Finished · {ok:N0} processed · {failed:N0} failed · {skipped:N0} skipped";
+            ExtractionPercentText.Text = "100%";
+            ExtractionProgressText.Text = "Extraction complete";
+            StatusText.Text = $"Finished: {ok:N0} document(s) processed, {failed:N0} failed, {skipped:N0} skipped, {Records.Count:N0} student form(s) in the dashboard.";
             _log.Write($"Run completed: {ok} document(s) succeeded, {failed} failed, {skipped} skipped; {Records.Count} record(s) total.");
             if (failed > 0)
                 MessageBox.Show(this, $"{failed} document(s) could not be processed. Download the diagnostic log for troubleshooting.", "Some documents need attention", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -159,10 +240,21 @@ public partial class MainWindow : Window
         finally
         {
             _isProcessing = false;
-            ExtractionProgressBar.IsIndeterminate = false;
             ProcessButton.IsEnabled = ChooseFilesButton.IsEnabled = ChooseFolderButton.IsEnabled = true;
         }
     }
+
+    private void SetExtractionProgress(int documentIndex, int pathsCount, ExtractionProgress progress)
+    {
+        var fileFraction = Math.Clamp(progress.Percent, 0, 100) / 100.0;
+        var overallPercent = Math.Clamp((documentIndex + fileFraction) / Math.Max(1, pathsCount) * 100, 0, 100);
+        ExtractionProgressBar.Value = overallPercent;
+        ExtractionPercentText.Text = $"{(int)Math.Floor(overallPercent)}%";
+        ExtractionProgressText.Text = pathsCount > 1
+            ? $"Document {documentIndex + 1:N0} of {pathsCount:N0} · {progress.Message}"
+            : progress.Message;
+    }
+
     private void RefreshDashboard()
     {
         TotalText.Text = Records.Count.ToString("N0");
@@ -190,43 +282,209 @@ public partial class MainWindow : Window
 
         var subjectEntries = Records.SelectMany(record =>
         {
-            var raw = GetRawSubjectNames(record.SubjectChoices).ToList();
-            return raw.Select((value, index) =>
+            var raw = GetRawSubjectEntries(record.SubjectChoices).ToList();
+            return raw.Select(item =>
             {
-                var normalized = SubjectNormalizer.Normalize(value, LevelCode(record.CourseOffered), ExtractSlot(value, index + 1), record.GuideVersion);
-                return (RecordId: record.Id, Raw: value, Subject: normalized,
+                var normalized = SubjectNormalizer.Normalize(item.Text, LevelCode(record.CourseOffered), item.Slot, record.GuideVersion);
+                return (RecordId: record.Id, Slot: item.Slot, Raw: item.Text, Subject: normalized,
                     IsRecognized: normalized is not null, Level: LevelCode(record.CourseOffered));
             });
         }).ToList();
         var unrecognizedEntries = subjectEntries.Where(item => !item.IsRecognized)
-            .DistinctBy(item => (item.RecordId, item.Raw, item.Level)).ToList();
+            .DistinctBy(item => (item.RecordId, item.Slot, item.Level)).ToList();
         var unrecognizedSubjects = unrecognizedEntries.Count;
+        var duplicateEntries = subjectEntries.Where(item => item.IsRecognized)
+            .Select(item => (item.RecordId, item.Slot, Subject: item.Subject!, item.Level))
+            .GroupBy(item => (item.RecordId, item.Subject, item.Level))
+            .SelectMany(group => group.OrderBy(item => item.Slot).Skip(1)).ToList();
+        var duplicateFormCount = Records.Count(record => SubjectNormalizer.GetDuplicateSubjectSlots(
+            record.SubjectChoices, LevelCode(record.CourseOffered), record.GuideVersion).Count > 0);
         var subjectsWithoutCourseLevel = subjectEntries.Count(item => item.Level is not ("G2" or "G3" or "A LEVEL"));
         SubjectReviewText.Text = unrecognizedSubjects == 0
             ? $"All extracted subject text matched a known label; {subjectsWithoutCourseLevel:N0} item(s) have no G2/G3/A LEVEL classification. Verify pending forms before relying on totals."
             : $"{unrecognizedSubjects:N0} unrecognized candidate(s) are grouped below rather than shown as subject names; {subjectsWithoutCourseLevel:N0} candidate(s) have no G2/G3/A LEVEL classification. Verify them in the record review.";
 
-        var subjectCounts = subjectEntries.Where(item => item.IsRecognized && item.Level is "G2" or "G3" or "A LEVEL")
+        var subjectCounts = subjectEntries.Where(item => item.IsRecognized)
             .Select(item => (item.RecordId, Subject: item.Subject!, item.Level,
                 Category: SubjectNormalizer.Category(item.Subject, item.Level)))
-            .DistinctBy(item => (item.RecordId, item.Subject, item.Level, item.Category))
             .GroupBy(item => (item.Subject, item.Category))
             .Select(group => new SubjectLevelRow(group.Key.Subject, group.Key.Category,
                 group.Count(item => item.Level == "G2"), group.Count(item => item.Level == "G3"),
-                group.Count(item => item.Level == "A LEVEL")))
-            .OrderByDescending(row => row.G2 + row.G3 + row.ALevel)
+                group.Count(item => item.Level == "A LEVEL"),
+                group.Count(item => item.Level is not ("G2" or "G3" or "A LEVEL"))))
+            .OrderByDescending(row => row.Total)
             .ThenBy(row => row.Subject, StringComparer.OrdinalIgnoreCase).ToList();
         if (unrecognizedEntries.Count > 0)
         {
             subjectCounts.Add(new SubjectLevelRow("Unrecognized candidates (review)", "Needs review",
                 unrecognizedEntries.Count(item => item.Level == "G2"),
                 unrecognizedEntries.Count(item => item.Level == "G3"),
-                unrecognizedEntries.Count(item => item.Level == "A LEVEL")));
+                unrecognizedEntries.Count(item => item.Level == "A LEVEL"),
+                unrecognizedEntries.Count(item => item.Level is not ("G2" or "G3" or "A LEVEL"))));
         }
+        if (duplicateEntries.Count > 0)
+        {
+            subjectCounts.Add(new SubjectLevelRow("Duplicate selections (review)", "Error",
+                duplicateEntries.Count(item => item.Level == "G2"),
+                duplicateEntries.Count(item => item.Level == "G3"),
+                duplicateEntries.Count(item => item.Level == "A LEVEL"),
+                duplicateEntries.Count(item => item.Level is not ("G2" or "G3" or "A LEVEL"))));
+        }
+        subjectCounts.Add(new SubjectLevelRow("TOTAL SUBJECTS", "All subjects",
+            subjectCounts.Where(row => !row.IsDuplicateWarning).Sum(row => row.G2),
+            subjectCounts.Where(row => !row.IsDuplicateWarning).Sum(row => row.G3),
+            subjectCounts.Where(row => !row.IsDuplicateWarning).Sum(row => row.ALevel),
+            subjectCounts.Where(row => !row.IsDuplicateWarning).Sum(row => row.Unclear)));
+        var expectedAccepted = Records.Count(record => DecisionCode(record.AcceptanceDecision) == "Accept");
+        var totalSubjectSelections = subjectCounts[^1].Total;
+        SubjectReviewText.Text = $"{totalSubjectSelections:N0} total subject selections, including unrecognized candidates; confirmed blank rows are excluded. {expectedAccepted:N0} forms are marked accepted. Compare with about {expectedAccepted * 4:N0}–{expectedAccepted * 6:N0} selections (4–6 per accepted form)." +
+            (unrecognizedSubjects > 0 ? $" {unrecognizedSubjects:N0} candidate(s) need review." : "") +
+            (duplicateEntries.Count > 0 ? $" ERROR: {duplicateEntries.Count:N0} repeated subject selection(s) found in {duplicateFormCount:N0} form(s). Review the Duplicate selections row." : "");
+        SubjectReviewText.Foreground = duplicateEntries.Count > 0
+            ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(180, 35, 24))
+            : (System.Windows.Media.Brush)FindResource("Muted");
         SubjectsGrid.ItemsSource = subjectCounts;
         var needsReview = Records.Count(record => record.ReviewStatus == "Needs review");
         var readyToVerify = Records.Count(record => record.ReviewStatus == "Ready to verify");
         StatusText.Text = $"{Records.Count:N0} forms loaded · {verified.Count:N0} verified · {needsReview:N0} need review · {readyToVerify:N0} ready to verify.";
+        UpdateRecordSearchCount();
+    }
+
+    private bool RecordSearchFilter(object item)
+    {
+        if (item is not StudentRecord record) return false;
+        var query = SearchKey(RecordSearchBox.Text);
+        if (query.Length == 0) return true;
+
+        var fields = new[]
+        {
+            record.PrisonNumber, record.Institution, record.CorrectionalUnit, record.StudentName,
+            record.SourceFile, record.PageLabel, record.CourseApplied, record.CourseOffered,
+            record.SubjectChoices, record.AcceptanceDecision, record.ReviewStatus
+        };
+        return fields.Any(value => SearchKey(value).Contains(query, StringComparison.Ordinal));
+    }
+
+    private static string SearchKey(string? value) =>
+        string.Concat((value ?? "").Where(char.IsLetterOrDigit)).ToUpperInvariant();
+
+    private void RecordSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_recordsView is null) return;
+        _recordsView.Refresh();
+        UpdateRecordSearchCount();
+    }
+
+    private void ClearRecordSearch_Click(object sender, RoutedEventArgs e)
+    {
+        RecordSearchBox.Clear();
+        RecordSearchBox.Focus();
+    }
+
+    private void UpdateRecordSearchCount()
+    {
+        if (RecordSearchCountText is null) return;
+        var visibleCount = _recordsView?.Cast<object>().Count() ?? Records.Count;
+        RecordSearchCountText.Text = string.IsNullOrWhiteSpace(RecordSearchBox?.Text)
+            ? $"{Records.Count:N0} records"
+            : $"{visibleCount:N0} of {Records.Count:N0} records";
+    }
+
+    private async void SubjectCount_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: SubjectLevelRow row, Tag: string level } || row.IsTotal || row.Total == 0)
+            return;
+
+        // The dashboard's Unclear column includes every level outside G2/G3/A LEVEL
+        // (including G1 and other non-empty values), so the review queue must use the
+        // same bucket predicate. Normalize against each record's actual level so a
+        // valid subject such as Humanities is still found for an unresolved offer.
+        var matching = Records.Where(record =>
+        {
+            var recordLevel = LevelCode(record.CourseOffered);
+            var levelMatches = level == "Unclear"
+                ? recordLevel is not ("G2" or "G3" or "A LEVEL")
+                : recordLevel == level;
+            if (!levelMatches) return false;
+            if (row.IsDuplicateWarning)
+                return SubjectNormalizer.GetDuplicateSubjectSlots(record.SubjectChoices, recordLevel, record.GuideVersion).Count > 0;
+            return GetRawSubjectEntries(record.SubjectChoices).Any(item =>
+            {
+                var normalized = SubjectNormalizer.Normalize(item.Text, recordLevel, item.Slot, record.GuideVersion);
+                return row.IsUnrecognized
+                    ? normalized is null
+                    : string.Equals(normalized, row.Subject, StringComparison.OrdinalIgnoreCase);
+            });
+        })
+            .DistinctBy(record => record.Id).ToList();
+        if (matching.Count == 0)
+        {
+            MessageBox.Show(this, "No matching forms are available to review.", "Subject review", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        await ReviewRecordQueueAsync(matching, row.IsDuplicateWarning ? "__DUPLICATE__" : row.IsUnrecognized ? null : row.Subject, row.IsUnrecognized,
+            $"{level} · {row.Subject}", "subject");
+    }
+
+    private async void CourseCount_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: CourseDecisionRow row, Tag: string kind }) return;
+        var expectedLevel = row.Level == "Unclear / other" ? "" : row.Level;
+        var matching = Records.Where(record => LevelCode(record.CourseOffered) == expectedLevel && (kind switch
+        {
+            "Offered" => true,
+            "Accept" => DecisionCode(record.AcceptanceDecision) == "Accept",
+            "Reject" => DecisionCode(record.AcceptanceDecision) == "Reject",
+            "Unclear" => DecisionCode(record.AcceptanceDecision) == "Unclear",
+            "Pending" => !IsVerified(record),
+            _ => false
+        })).DistinctBy(record => record.Id).ToList();
+        if (matching.Count == 0) return;
+
+        var focusField = kind switch
+        {
+            "Offered" => "course",
+            "Accept" or "Reject" or "Unclear" => "decision",
+            _ => ""
+        };
+        var description = kind switch
+        {
+            "Offered" => "course offered",
+            "Accept" => "accepted decision",
+            "Reject" => "rejected decision",
+            "Unclear" => "unclear decision",
+            _ => "pending verification"
+        };
+        await ReviewRecordQueueAsync(matching, null, false, $"{row.Level} · {description}", focusField);
+    }
+
+    private async Task ReviewRecordQueueAsync(IReadOnlyList<StudentRecord> queue, string? focusSubject,
+        bool focusUnrecognized, string label, string? focusField = null)
+    {
+        var index = 0;
+        while (index < queue.Count)
+        {
+            var record = queue[index];
+            RecordsGrid.SelectedItem = record;
+            RecordsGrid.ScrollIntoView(record);
+            var navigation = await ReviewRecordOnceAsync(record, focusSubject, focusUnrecognized,
+                $"{label} · form {index + 1:N0} of {queue.Count:N0}", focusField);
+            if (navigation == ReviewNavigation.Stop) return;
+            if (navigation == ReviewNavigation.Previous)
+            {
+                if (index == 0)
+                {
+                    StatusText.Text = "This is the first form in this review list.";
+                    return;
+                }
+                index--;
+            }
+            else index++;
+        }
+
+        MessageBox.Show(this, $"Review complete. You reached the end of the {queue.Count:N0} matching form(s) for {label}.",
+            "Subject review complete", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     private async void ReviewSelected_Click(object sender, RoutedEventArgs e)
@@ -259,8 +517,22 @@ public partial class MainWindow : Window
         var current = record;
         while (true)
         {
-            var reviewNext = await ReviewRecordOnceAsync(current);
-            if (!reviewNext) return;
+            var navigation = await ReviewRecordOnceAsync(current);
+            if (navigation == ReviewNavigation.Stop) return;
+
+            if (navigation == ReviewNavigation.Previous)
+            {
+                var currentIndex = Records.IndexOf(current);
+                if (currentIndex <= 0)
+                {
+                    StatusText.Text = "This is the first form; there is no previous form to review.";
+                    return;
+                }
+                current = Records[currentIndex - 1];
+                RecordsGrid.SelectedItem = current;
+                RecordsGrid.ScrollIntoView(current);
+                continue;
+            }
 
             var next = Records.FirstOrDefault(item => !ReferenceEquals(item, current) && item.ReviewStatus == "Needs review")
                 ?? Records.FirstOrDefault(item => !ReferenceEquals(item, current) && !IsVerified(item));
@@ -275,20 +547,67 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task<bool> ReviewRecordOnceAsync(StudentRecord record)
+    private async Task<ReviewNavigation> ReviewRecordOnceAsync(StudentRecord record, string? focusSubject = null,
+        bool focusUnrecognized = false, string? queueLabel = null, string? focusField = null)
     {
-        string? preview = null;
-        try { preview = await _extractor.RenderPagePreviewAsync(record.SourcePath, record.FirstPage, CancellationToken.None); }
-        catch (Exception ex) { _log.Write($"Source preview could not be rendered ({ex.GetType().Name}); the open-source action remains available."); }
+        var previousSourcePath = record.SourcePath;
+        var sourcePath = previousSourcePath;
+        if (!File.Exists(sourcePath))
+        {
+            var locate = new OpenFileDialog
+            {
+                Title = $"Locate the source document for page {record.PageLabel}",
+                Filter = "Source documents (*.pdf;*.docx)|*.pdf;*.docx",
+                FileName = record.SourceFile,
+                CheckFileExists = true,
+                Multiselect = false
+            };
+            if (locate.ShowDialog(this) != true) return ReviewNavigation.Stop;
+            sourcePath = locate.FileName;
+        }
+
+        string? focusedPreview = null;
+        string? fullPagePreview = null;
+        if (!string.IsNullOrWhiteSpace(focusField))
+        {
+            try { focusedPreview = await _extractor.RenderReviewAreaPreviewAsync(sourcePath, record.FirstPage, focusField, CancellationToken.None); }
+            catch (Exception ex) { _log.Write($"Focused source preview could not be rendered ({ex.GetType().Name})."); }
+        }
+        try { fullPagePreview = await _extractor.RenderPagePreviewAsync(sourcePath, record.FirstPage, CancellationToken.None); }
+        catch (Exception ex)
+        {
+            var hresult = ex.HResult == 0 ? "" : $" (0x{ex.HResult:X8})";
+            _log.Write($"Source preview could not be rendered ({ex.GetType().Name}{hresult}); the open-source action remains available.");
+        }
+
+        if (!File.Exists(sourcePath))
+        {
+            MessageBox.Show(this, "The selected source document is no longer available. Choose it again to continue.",
+                "Source unavailable", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return ReviewNavigation.Stop;
+        }
+        if (!string.Equals(sourcePath, previousSourcePath, StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var related in Records.Where(item => string.Equals(item.SourcePath, previousSourcePath, StringComparison.OrdinalIgnoreCase)))
+                related.SourcePath = sourcePath;
+            SaveRecords();
+            _log.Write("A missing source document was relinked to a file selected by the user.");
+        }
+        if ((string.IsNullOrWhiteSpace(focusedPreview) || !File.Exists(focusedPreview)) &&
+            (string.IsNullOrWhiteSpace(fullPagePreview) || !File.Exists(fullPagePreview)))
+            MessageBox.Show(this, "The source page preview is unavailable. You can still review the form by opening the source document from the review window.",
+                "Preview unavailable", MessageBoxButton.OK, MessageBoxImage.Information);
 
         var originalReviewStatus = record.ReviewStatus;
-        var dialog = new ReviewWindow(record, preview) { Owner = this };
-        if (dialog.ShowDialog() != true) return false;
+        var dialog = new ReviewWindow(record, focusedPreview, fullPagePreview, focusSubject, focusUnrecognized, queueLabel, focusField) { Owner = this };
+        if (dialog.ShowDialog() != true) return ReviewNavigation.Stop;
+        var courseCorrected = !string.Equals(dialog.OriginalCourseOffered, record.CourseOffered, StringComparison.OrdinalIgnoreCase);
         int queued;
         try
         {
             queued = await _learningStore.RecordReviewAsync(record, dialog.OriginalSubjects,
-                dialog.OriginalDecision, dialog.ReviewedSlots, dialog.ReviewedSlotStates, record.AcceptanceDecision);
+                dialog.OriginalDecision, dialog.ReviewedSlots, dialog.ReviewedSlotStates, record.AcceptanceDecision,
+                beforeCourse: dialog.OriginalCourseOffered, afterCourse: record.CourseOffered);
         }
         catch (CorrectionConflictException conflict)
         {
@@ -302,11 +621,11 @@ public partial class MainWindow : Window
                 record.AcceptanceDecision = dialog.OriginalDecision;
                 record.CourseOffered = dialog.OriginalCourseOffered;
                 record.ReviewStatus = originalReviewStatus;
-                return false;
+                return ReviewNavigation.Stop;
             }
             queued = await _learningStore.RecordReviewAsync(record, dialog.OriginalSubjects,
                 dialog.OriginalDecision, dialog.ReviewedSlots, dialog.ReviewedSlotStates, record.AcceptanceDecision,
-                resolveConflicts: true);
+                resolveConflicts: true, beforeCourse: dialog.OriginalCourseOffered, afterCourse: record.CourseOffered);
         }
         SaveRecords();
         RefreshDashboard();
@@ -315,9 +634,12 @@ public partial class MainWindow : Window
             StatusText.Text = $"Review saved. {queued} correction(s) recorded; regression queued in the background.";
             ScheduleCorrectionRegression(queued);
         }
-        else StatusText.Text = "Review saved. No new field corrections were needed.";
+        else StatusText.Text = courseCorrected
+            ? "Review saved. Course offer correction saved for this source form."
+            : "Review saved. No new field corrections were needed.";
         _log.Write($"Form verified: source page {record.PageLabel}; level {LevelCode(record.CourseOffered)}; decision {DecisionCode(record.AcceptanceDecision)}.");
-        return dialog.ReviewNextRequested;
+        return dialog.ReviewPreviousRequested ? ReviewNavigation.Previous :
+            dialog.ReviewNextRequested ? ReviewNavigation.Next : ReviewNavigation.Stop;
     }
 
     private async Task RunCorrectionRegressionAsync(int queuedCount)
@@ -326,6 +648,7 @@ public partial class MainWindow : Window
         {
             if (IsLoaded) StatusText.Text = $"Learning regression running in background ({queuedCount} queued item(s)).";
             var regression = await Task.Run(() => _learningStore.RunPendingAsync(new SubjectOcrWorker(_log)));
+            SubjectNormalizer.ReloadLearnedAliases();
             await Dispatcher.InvokeAsync(() =>
             {
                 if (!IsLoaded) return;
@@ -340,6 +663,21 @@ public partial class MainWindow : Window
             {
                 if (IsLoaded) StatusText.Text = "Correction saved. Regression did not finish; it will remain queued for the next run.";
             });
+        }
+    }
+
+    private async Task BuildReviewerSuggestionModelAtStartupAsync()
+    {
+        try
+        {
+            var model = await _learningStore.BuildReviewerSuggestionModelAsync();
+            if (model is null) return;
+            SubjectNormalizer.ReloadLearnedAliases();
+            _log.Write($"Learned subject mapping loaded from {model.TrainingExamples} confirmed row(s); high-confidence matches can now be applied to non-empty rows during extraction and remain reviewable.");
+        }
+        catch (Exception ex)
+        {
+            _log.Write($"Reviewer suggestion model could not be refreshed ({ex.GetType().Name}).");
         }
     }
 
@@ -386,11 +724,20 @@ public partial class MainWindow : Window
         return "Unclear";
     }
 
-    private static IEnumerable<string> GetRawSubjectNames(string? value) =>
-        (value ?? "").Split(new[] { ';', '\r', '\n' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .Select(choice => System.Text.RegularExpressions.Regex.Replace(choice, @"^\s*[1-6]\s*[:.)-]?\s*", "").Trim())
-            .Where(choice => choice.Length > 1 && !choice.Equals("Unclear", StringComparison.OrdinalIgnoreCase))
-            .Select(choice => choice.Length > 60 ? choice[..60].Trim() : choice);
+    private static IEnumerable<(string Text, int Slot)> GetRawSubjectEntries(string? value)
+    {
+        var fallbackSlot = 0;
+        foreach (var part in (value ?? "").Split(new[] { ';', '\r', '\n' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(part, @"^\s*([1-6])\s*[:.)-]?\s*(.*)$");
+            var slot = match.Success ? int.Parse(match.Groups[1].Value) : Math.Min(++fallbackSlot, 6);
+            fallbackSlot = Math.Max(fallbackSlot, slot);
+            var text = match.Success ? match.Groups[2].Value.Trim() : part.Trim();
+            if (text.Length <= 1 || text.Equals("Unclear", StringComparison.OrdinalIgnoreCase) ||
+                text.Equals("[BLANK]", StringComparison.OrdinalIgnoreCase)) continue;
+            yield return (text.Length > 60 ? text[..60].Trim() : text, slot);
+        }
+    }
 
     private void ExportPdfReport_Click(object sender, RoutedEventArgs e)
     {
@@ -484,43 +831,40 @@ public partial class MainWindow : Window
     {
         try
         {
-            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AcceptanceFormExtractor", "learning", "candidate-evaluation.json");
-            var queuePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AcceptanceFormExtractor", "learning", "regression-queue.json");
+            var learningDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AcceptanceFormExtractor", "learning");
+            var queuePath = Path.Combine(learningDirectory, "regression-queue.json");
+            var reportPath = Path.Combine(learningDirectory, "candidate-evaluation.json");
             var queue = File.Exists(queuePath)
                 ? JsonSerializer.Deserialize<List<RegressionWork>>(await File.ReadAllTextAsync(queuePath)) ?? []
                 : [];
-            var summary = $"Regression queue: {queue.Count(work => work.Status == "Pending")} pending; {queue.Count(work => work.Status == "Evaluated")} evaluated; {queue.Count(work => work.Status == "Failed")} failed.\n\n";
-            if (File.Exists(path)) summary += await File.ReadAllTextAsync(path);
-            else summary += "No correction-derived candidate evaluation exists yet.";
-            MessageBox.Show(this, summary, "Learning status (local)", MessageBoxButton.OK, MessageBoxImage.Information);
             var failed = queue.Count(work => work.Status == "Failed");
-            if (failed > 0 && MessageBox.Show(this, $"Retry {failed} failed regression item(s)? This reruns local OCR against their source pages.", "Retry regression", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-            {
-                var retried = await _learningStore.RetryFailedAsync();
-                StatusText.Text = $"Retrying {retried} failed regression item(s) in the background.";
-                _ = RunCorrectionRegressionAsync(retried);
-            }
-        }
-        catch (Exception ex) { _log.Write($"Learning status unavailable ({ex.GetType().Name})."); }
-    }
+            var completed = queue.Count(work => work.Status == "Evaluated");
+            var waiting = queue.Count(work => work.Status == "Pending");
+            var confirmed = await _learningStore.GetActiveLearningLabelCountAsync();
+            var explanation = "Keep reviewing forms. Each correction you confirm is saved and checked against the OCR result. The app will not change its suggestions until an update passes its safety checks and is approved.";
 
-    private async void UndoLatestLearningLabel_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var latest = await _learningStore.GetLatestActiveLearningLabelAsync();
-            if (latest is null)
+            if (File.Exists(reportPath))
             {
-                MessageBox.Show(this, "There is no active confirmed learning label to undo.", "Undo learning label", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
+                var report = JsonSerializer.Deserialize<CandidateEvaluation>(await File.ReadAllTextAsync(reportPath));
+                if (report is not null && report.Status.Contains("insufficient-locked-confirmed-blank-rows", StringComparison.OrdinalIgnoreCase))
+                    explanation = "The app needs more confirmed examples of blank subject rows before it can safely prepare an update. Continue reviewing forms, including forms with no subjects filled in.";
+                else if (report is not null && report.DeterministicSafetyFailures > 0)
+                    explanation = "A possible update did not pass all safety checks, so it has not been applied. Continue reviewing forms; your confirmed corrections are saved.";
+                else if (report is not null && report.Promotion.Contains("eligible", StringComparison.OrdinalIgnoreCase))
+                    explanation = "A possible update passed its checks and is ready for an administrator to review before use.";
             }
-            if (MessageBox.Show(this,
-                    $"Undo the newest learning label?\n\nField: {latest.Kind}, row {latest.Slot}\nLabel: {latest.CorrectedValue}\nSource page: {latest.Page}\n\nThis withdraws the label from future candidate learning and exact-source recall. The already verified business record remains unchanged.",
-                    "Undo newest learning label", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-            var undone = await _learningStore.UndoLatestLearningLabelAsync();
-            StatusText.Text = undone is null ? "No active correction label was available to undo." : "Learning label withdrawn. The verified record was preserved; any candidate is invalidated.";
+
+            var dialog = new LearningStatusWindow(confirmed, completed, waiting, failed, explanation) { Owner = this };
+            if (dialog.ShowDialog() != true || !dialog.RetryRequested) return;
+            var retried = await _learningStore.RetryFailedAsync();
+            StatusText.Text = retried == 0 ? "There were no failed checks to retry." : $"Retrying {retried} failed check(s).";
+            if (retried > 0) _ = RunCorrectionRegressionAsync(retried);
         }
-        catch (Exception ex) { MessageBox.Show(this, $"The learning label could not be undone ({ex.GetType().Name}).", "Undo failed", MessageBoxButton.OK, MessageBoxImage.Error); }
+        catch (Exception ex)
+        {
+            _log.Write($"Learning status unavailable ({ex.GetType().Name}).");
+            MessageBox.Show(this, "Learning progress is temporarily unavailable. Your saved reviews are unchanged.", "Learning progress", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private async void ClearLearningEvidence_Click(object sender, RoutedEventArgs e)
@@ -583,11 +927,19 @@ public partial class MainWindow : Window
         {
             if (!File.Exists(_dataPath)) return;
             var saved = JsonSerializer.Deserialize<List<StudentRecord>>(File.ReadAllText(_dataPath)) ?? [];
+            var statusChanged = false;
             foreach (var record in saved)
             {
-                if (!IsVerified(record)) record.ReviewStatus = ReviewStatusEvaluator.Evaluate(record);
+                if (!IsVerified(record) || LevelCode(record.CourseOffered).Length == 0 ||
+                    SubjectNormalizer.GetDuplicateSubjectSlots(record.SubjectChoices, record.CourseOffered, record.GuideVersion).Count > 0)
+                {
+                    var previousStatus = record.ReviewStatus;
+                    record.ReviewStatus = ReviewStatusEvaluator.Evaluate(record);
+                    statusChanged |= !string.Equals(previousStatus, record.ReviewStatus, StringComparison.Ordinal);
+                }
                 Records.Add(record);
             }
+            if (statusChanged) SaveRecords();
             _log.Write($"Loaded {saved.Count} locally saved record(s).");
         }
         catch (Exception ex) { _log.Write($"Saved data could not be loaded ({ex.GetType().Name})."); }
@@ -604,8 +956,13 @@ public partial class MainWindow : Window
     }
 
     private static string Csv(string value) => "\"" + (value ?? "").Replace("\"", "\"\"") + "\"";
-    private static int ExtractSlot(string value, int fallback) =>
-        int.TryParse(System.Text.RegularExpressions.Regex.Match(value, @"^\s*([1-6])\s*:").Groups[1].Value, out var slot) ? slot : fallback;
     private sealed record CourseDecisionRow(string Level, int Offered, int Accepted, int Rejected, int Unclear, int Pending);
-    private sealed record SubjectLevelRow(string Subject, string Category, int G2, int G3, int ALevel);
+    private sealed record SubjectLevelRow(string Subject, string Category, int G2, int G3, int ALevel, int Unclear)
+    {
+        public int Total => G2 + G3 + ALevel + Unclear;
+        public bool IsTotal => Subject == "TOTAL SUBJECTS";
+        public bool IsUnrecognized => Subject == "Unrecognized candidates (review)";
+        public bool IsDuplicateWarning => Subject == "Duplicate selections (review)";
+        public bool CanOpenReview => !IsTotal && Total > 0;
+    }
 }

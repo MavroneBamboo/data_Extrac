@@ -20,6 +20,8 @@ public static class ReviewStatusEvaluator
             .ToArray();
         if (subjects.Length == 0 || subjects.Any(subject => SubjectNormalizer.Normalize(subject.Text, record.CourseOffered, subject.Slot, record.GuideVersion) is null))
             return "Needs review";
+        if (SubjectNormalizer.GetDuplicateSubjectSlots(record.SubjectChoices, record.CourseOffered, record.GuideVersion).Count > 0)
+            return "Needs review";
 
         // The existing stored average is not enough to prove every row clears
         // the threshold. A positive average with no row minimum is an older record.

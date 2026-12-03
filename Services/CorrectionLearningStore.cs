@@ -25,8 +25,52 @@ public sealed class CorrectionLearningStore
         _queuePath = Path.Combine(_root, "regression-queue.json");
     }
 
+    /// <summary>Builds a local, reviewer-only subject suggestion model from explicitly confirmed labels.</summary>
+    public async Task<SubjectMappingModel?> BuildReviewerSuggestionModelAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var examples = await ReadLedgerAsync(cancellationToken);
+            var queue = await ReadQueueAsync(cancellationToken);
+            var workById = queue.ToDictionary(work => work.ExampleId);
+            var superseded = examples.Where(example => example.SupersedesExampleId.HasValue)
+                .Select(example => example.SupersedesExampleId!.Value).ToHashSet();
+            var trainingRows = new List<SubjectMappingTrainingExample>();
+            var sourceRows = new List<string>();
+            foreach (var example in examples.Where(example =>
+                         !superseded.Contains(example.Id) && example.Label == "ConfirmedSubject" &&
+                         example.Kind == "subject" && !string.IsNullOrWhiteSpace(example.CorrectedValue)))
+            {
+                if (!workById.TryGetValue(example.Id, out var work) || work.Status != "Evaluated" || work.Result is null)
+                    continue;
+                var match = Regex.Match(work.Result, @"Fresh OCR: (?<value>.*?); expected:", RegexOptions.CultureInvariant);
+                if (!match.Success || match.Groups["value"].Value == "<empty>") continue;
+                var observed = match.Groups["value"].Value.Trim();
+                if (observed.Length < 2) continue;
+                var label = SubjectNormalizer.Normalize(example.CorrectedValue, example.OfferedLevel);
+                if (label is null) continue;
+                var guide = string.IsNullOrWhiteSpace(example.GuideVersion) ? "unresolved" : example.GuideVersion;
+                trainingRows.Add(new SubjectMappingTrainingExample(observed, example.OfferedLevel,
+                    example.Slot, guide, label));
+                sourceRows.Add($"{example.Id:N}|{observed}|{example.OfferedLevel}|{example.Slot}|{guide}|{label}");
+            }
+
+            var datasetHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+                string.Join("\n", sourceRows.Order(StringComparer.Ordinal)))));
+            var model = SubjectMappingModel.Train(trainingRows, datasetHash);
+            if (model is null) return null;
+
+            Directory.CreateDirectory(_root);
+            await AtomicWriteAsync(Path.Combine(_root, "subject-mapping-active.json"), model.ToJson(), cancellationToken);
+            return model;
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task<int> RecordReviewAsync(StudentRecord record, string beforeSubjects, string beforeDecision,
-        string[] afterSlots, string[] afterSlotStates, string afterDecision, bool resolveConflicts = false, CancellationToken cancellationToken = default)
+        string[] afterSlots, string[] afterSlotStates, string afterDecision, bool resolveConflicts = false,
+        CancellationToken cancellationToken = default, string beforeCourse = "", string afterCourse = "")
     {
         var changes = new List<CorrectionExample>();
         var sourcePath = Path.GetFullPath(record.SourcePath);
@@ -52,6 +96,9 @@ public sealed class CorrectionLearningStore
         }
         if (afterDecision is "Accept" or "Reject" or "Unclear")
             changes.Add(Create(record, sourceDocumentHash, "decision", 0, beforeDecision, afterDecision, "ConfirmedDecision"));
+        if ((afterCourse is "G1" or "G2" or "G3" or "A LEVEL") &&
+            !string.Equals(beforeCourse, afterCourse, StringComparison.OrdinalIgnoreCase))
+            changes.Add(Create(record, sourceDocumentHash, "course", 0, beforeCourse, afterCourse, "ConfirmedCourse"));
 
         if (changes.Count == 0) return 0;
         await _gate.WaitAsync(cancellationToken);
@@ -84,21 +131,23 @@ public sealed class CorrectionLearningStore
                 return 0;
             }
             var appended = new List<CorrectionExample>(changes.Count);
+            var regressionChanges = changes.Where(change => change.Kind is "subject" or "decision").ToArray();
             foreach (var item in changes)
             {
                 var prior = activeByRegion.GetValueOrDefault(item.SourceRegionHash);
                 var revision = item with { SupersedesExampleId = prior?.Id };
                 appended.Add(revision);
-                existing.Add(new RegressionWork(revision.Id, DateTimeOffset.UtcNow, "Pending", null));
+                if (revision.Kind is "subject" or "decision")
+                    existing.Add(new RegressionWork(revision.Id, DateTimeOffset.UtcNow, "Pending", null));
                 priorExamples.Add(revision);
             }
             await AtomicAppendExamplesAsync(appended, cancellationToken);
             RecoverMissingQueueEntries(priorExamples, existing);
             await AtomicWriteAsync(_queuePath, JsonSerializer.Serialize(existing, JsonOptions), cancellationToken);
-            if (changes.Count > 0)
+            if (regressionChanges.Length > 0)
                 await AtomicWriteAsync(Path.Combine(_root, "candidate-invalidated.json"),
                     JsonSerializer.Serialize(new { InvalidatedAt = DateTimeOffset.UtcNow, Reason = "New confirmed correction" }), cancellationToken);
-            return changes.Count;
+            return regressionChanges.Length;
         }
         finally { _gate.Release(); }
     }
@@ -122,11 +171,13 @@ public sealed class CorrectionLearningStore
                 .ToArray();
             var subjectRows = ParseSlots(record.SubjectChoices);
             var applied = 0;
+            var correctedSlots = new HashSet<int>();
             foreach (var example in latest)
             {
                 if (example.Kind == "subject" && example.Slot is >= 1 and <= 6)
                 {
                     subjectRows[example.Slot - 1] = example.Label == "ConfirmedBlank" ? "[BLANK]" : example.CorrectedValue;
+                    correctedSlots.Add(example.Slot);
                     applied++;
                 }
                 else if (example.Kind == "decision")
@@ -134,9 +185,15 @@ public sealed class CorrectionLearningStore
                     record.AcceptanceDecision = example.CorrectedValue;
                     applied++;
                 }
+                else if (example.Kind == "course" && (example.CorrectedValue is "G1" or "G2" or "G3" or "A LEVEL"))
+                {
+                    record.CourseOffered = example.CorrectedValue;
+                    applied++;
+                }
             }
             if (applied > 0)
             {
+                record.LearnedSubjectSlots = (record.LearnedSubjectSlots ?? []).Except(correctedSlots).ToArray();
                 record.SubjectChoices = string.Join("; ", subjectRows.Select((value, index) => (value, index))
                     .Where(item => item.value.Length > 0 || latest.Any(example => example.Kind == "subject" && example.Slot == item.index + 1))
                     .Select(item => $"{item.index + 1}: {item.value}"));
@@ -229,6 +286,20 @@ public sealed class CorrectionLearningStore
             var superseded = ledger.Where(item => item.SupersedesExampleId.HasValue)
                 .Select(item => item.SupersedesExampleId!.Value).ToHashSet();
             return ledger.LastOrDefault(item => !superseded.Contains(item.Id) && item.Label != "Undone" &&
+                item.Label is "ConfirmedSubject" or "ConfirmedBlank" or "ConfirmedUnreadable" or "ConfirmedDecision");
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<int> GetActiveLearningLabelCountAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var ledger = await ReadLedgerAsync(cancellationToken);
+            var superseded = ledger.Where(item => item.SupersedesExampleId.HasValue)
+                .Select(item => item.SupersedesExampleId!.Value).ToHashSet();
+            return ledger.Count(item => !superseded.Contains(item.Id) &&
                 item.Label is "ConfirmedSubject" or "ConfirmedBlank" or "ConfirmedUnreadable" or "ConfirmedDecision");
         }
         finally { _gate.Release(); }
@@ -337,6 +408,7 @@ public sealed class CorrectionLearningStore
             finally { _gate.Release(); }
             regressionTimer.Stop();
             await new CandidateRuleEvaluator(_root).BuildAsync(ledger, updated, cancellationToken, regressionTimer.ElapsedMilliseconds);
+            await BuildReviewerSuggestionModelAsync(cancellationToken);
             return new RegressionRun(completed, updated.Count(work => work.Status == "Failed"), updated.Count(work => work.Status == "Pending"));
         }
         finally { _regressionGate.Release(); }
@@ -351,7 +423,8 @@ public sealed class CorrectionLearningStore
         for (var i = 0; i < queue.Count; i++)
             if (superseded.Contains(queue[i].ExampleId) && queue[i].Status is "Pending" or "Failed")
                 queue[i] = queue[i] with { Status = "Cancelled", Result = "Correction label was revised or undone before evaluation." };
-        foreach (var example in all.Where(example => !superseded.Contains(example.Id) && example.Label != "Undone"))
+        foreach (var example in all.Where(example => !superseded.Contains(example.Id) && example.Label != "Undone" &&
+                     (example.Kind is "subject" or "decision")))
             if (queued.Add(example.Id)) queue.Add(new RegressionWork(example.Id, DateTimeOffset.UtcNow, "Pending", null));
     }
 

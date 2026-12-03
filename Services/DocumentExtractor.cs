@@ -117,21 +117,24 @@ public sealed class DocumentExtractor
             var decoder = await BitmapDecoder.CreateAsync(stream);
             using var crop = await CropCourseCellAsync(decoder);
             var croppedText = (await ocr.RecognizeAsync(crop)).Text ?? "";
-            return NormalizeCourseOfferedCell(croppedText);
+            return NormalizeCourseOfferedCell(croppedText, offeredCell: true);
         }
         finally { GC.KeepAlive(renderedPdf); }
     }
 
-    public async Task<IReadOnlyDictionary<int, string>> ExtractPrisonNumbersAsync(string path, CancellationToken token, IReadOnlyCollection<int>? requestedPages = null)
+    public async Task<IReadOnlyDictionary<int, string>> ExtractPrisonNumbersAsync(string path, CancellationToken token,
+        IReadOnlyCollection<int>? requestedPages = null)
     {
         using var pdf = PdfPigDocument.Open(path);
         var storageFile = await StorageFile.GetFileFromPathAsync(Path.GetFullPath(path));
         var renderedPdf = await WindowsPdfDocument.LoadFromFileAsync(storageFile);
-        var ocr = OcrEngine.TryCreateFromUserProfileLanguages() ?? throw new InvalidOperationException("Windows OCR is unavailable.");
+        var ocr = OcrEngine.TryCreateFromUserProfileLanguages()
+            ?? throw new InvalidOperationException("Windows OCR is unavailable.");
         var values = new Dictionary<int, string>();
         try
         {
-            var pageNumbers = requestedPages?.Order().ToArray() ?? Enumerable.Range(1, pdf.NumberOfPages).Where(pageNo => pageNo % 2 == 1).ToArray();
+            var pageNumbers = requestedPages?.Order().ToArray()
+                ?? Enumerable.Range(1, pdf.NumberOfPages).Where(pageNo => pageNo % 2 == 1).ToArray();
             foreach (var pageNo in pageNumbers)
             {
                 token.ThrowIfCancellationRequested();
@@ -143,7 +146,8 @@ public sealed class DocumentExtractor
         return values;
     }
 
-    private static async Task<string> RecognizePrisonNumberCellAsync(WindowsPdfDocument pdf, OcrEngine ocr, int pageIndex, CancellationToken token)
+    private static async Task<string> RecognizePrisonNumberCellAsync(WindowsPdfDocument pdf, OcrEngine ocr,
+        int pageIndex, CancellationToken token)
     {
         using var page = pdf.GetPage((uint)pageIndex);
         using var stream = new InMemoryRandomAccessStream();
@@ -161,18 +165,20 @@ public sealed class DocumentExtractor
         var transform = new BitmapTransform { Bounds = bounds, InterpolationMode = BitmapInterpolationMode.Cubic };
         using var crop = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
             transform, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
-        var text = (await ocr.RecognizeAsync(crop)).Text ?? "";
-        return text.Trim();
+        return ((await ocr.RecognizeAsync(crop)).Text ?? "").Trim();
     }
 
     private static Task<SoftwareBitmap> CropCourseCellAsync(BitmapDecoder decoder)
     {
         var bounds = new BitmapBounds
         {
-            X = (uint)(decoder.PixelWidth * 0.45),
-            Y = (uint)(decoder.PixelHeight * 0.24),
-            Width = (uint)(decoder.PixelWidth * 0.50),
-            Height = (uint)(decoder.PixelHeight * 0.055)
+            // Include the full printed Course Offered row. The former crop began
+            // at 24% page height, clipping the top of the G2/G3 text on scanned
+            // forms and causing correctly printed levels to be reported unclear.
+            X = (uint)(decoder.PixelWidth * 0.60),
+            Y = (uint)(decoder.PixelHeight * 0.15),
+            Width = (uint)(decoder.PixelWidth * 0.38),
+            Height = (uint)(decoder.PixelHeight * 0.18)
         };
         var transform = new BitmapTransform { Bounds = bounds, InterpolationMode = BitmapInterpolationMode.Cubic };
         return decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
@@ -211,15 +217,68 @@ public sealed class DocumentExtractor
         return previewPath;
     }
 
+    public async Task<string?> RenderReviewAreaPreviewAsync(string path, int pageNo, string area, CancellationToken token)
+    {
+        if (!Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase) || pageNo < 1)
+            return null;
+
+        token.ThrowIfCancellationRequested();
+        var storageFile = await StorageFile.GetFileFromPathAsync(Path.GetFullPath(path));
+        var pdf = await WindowsPdfDocument.LoadFromFileAsync(storageFile);
+        if (pageNo > pdf.PageCount) return null;
+
+        using var page = pdf.GetPage((uint)(pageNo - 1));
+        using var stream = new InMemoryRandomAccessStream();
+        await page.RenderToStreamAsync(stream);
+        token.ThrowIfCancellationRequested();
+        stream.Seek(0);
+        var decoder = await BitmapDecoder.CreateAsync(stream);
+        var bounds = area switch
+        {
+            "subject" => new BitmapBounds
+            {
+                X = (uint)(decoder.PixelWidth * 0.03), Y = (uint)(decoder.PixelHeight * 0.21),
+                Width = (uint)(decoder.PixelWidth * 0.94), Height = (uint)(decoder.PixelHeight * 0.30)
+            },
+            "course" => new BitmapBounds
+            {
+                X = (uint)(decoder.PixelWidth * 0.38), Y = (uint)(decoder.PixelHeight * 0.12),
+                Width = (uint)(decoder.PixelWidth * 0.59), Height = (uint)(decoder.PixelHeight * 0.16)
+            },
+            "decision" => new BitmapBounds
+            {
+                X = (uint)(decoder.PixelWidth * 0.02), Y = (uint)(decoder.PixelHeight * 0.60),
+                Width = (uint)(decoder.PixelWidth * 0.96), Height = (uint)(decoder.PixelHeight * 0.29)
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(area))
+        };
+        var transform = new BitmapTransform { Bounds = bounds, InterpolationMode = BitmapInterpolationMode.Cubic };
+        using var crop = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+            transform, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+
+        var previewDirectory = Path.Combine(Path.GetTempPath(), "AcceptanceFormExtractor", "previews");
+        Directory.CreateDirectory(previewDirectory);
+        var previewPath = Path.Combine(previewDirectory, $"{Guid.NewGuid():N}.png");
+        var previewFolder = await StorageFolder.GetFolderFromPathAsync(previewDirectory);
+        var previewFile = await previewFolder.CreateFileAsync(Path.GetFileName(previewPath), CreationCollisionOption.ReplaceExisting);
+        using (var output = await previewFile.OpenAsync(FileAccessMode.ReadWrite))
+        {
+            var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, output);
+            encoder.SetSoftwareBitmap(crop);
+            await encoder.FlushAsync();
+        }
+        return previewPath;
+    }
+
     public async Task<IReadOnlyList<StudentRecord>> ExtractAsync(string path, int pagesPerForm, CancellationToken token,
         IProgress<ExtractionProgress>? progress = null)
     {
         if (Path.GetExtension(path).Equals(".docx", StringComparison.OrdinalIgnoreCase))
         {
-            progress?.Report(new ExtractionProgress(15, "Reading Word form"));
+            progress?.Report(new ExtractionProgress(20, "Reading Word form"));
             var text = ExtractDocxText(path);
             var record = ParseForm([new PageText(0, text, "DOCX text", GuideVersion: GuideVersionDetector.Detect(text))], Path.GetFileName(path), path);
-            progress?.Report(new ExtractionProgress(100, "Extraction complete"));
+            progress?.Report(new ExtractionProgress(100, "Finished reading Word form"));
             return [record];
         }
         if (Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
@@ -230,6 +289,7 @@ public sealed class DocumentExtractor
     private async Task<IReadOnlyList<StudentRecord>> ExtractPdfAsync(string path, int pagesPerForm, CancellationToken token,
         IProgress<ExtractionProgress>? progress)
     {
+        progress?.Report(new ExtractionProgress(0, "Opening PDF"));
         var pdf = PdfPigDocument.Open(path);
         var count = pdf.NumberOfPages;
         var pages = new List<PageText>(count);
@@ -267,7 +327,7 @@ public sealed class DocumentExtractor
                         log.Write($"Typed guide classification: {documentGuideVersion}.");
                     }
                     pages.Add(new PageText(pageNo, "", "Repeated typed subject guide skipped", GuideVersion: documentGuideVersion));
-                    ReportPageProgress(progress, pageNo, count);
+                    progress?.Report(new ExtractionProgress((int)Math.Round(pageNo * 60.0 / count), $"Reading PDF page {pageNo:N0} of {count:N0}"));
                     continue;
                 }
                 var embedded = pdf.GetPage(pageNo).Text ?? "";
@@ -280,7 +340,7 @@ public sealed class DocumentExtractor
                 pages.Add(new PageText(pageNo, text, useOcr ? "Windows OCR" : "PDF text",
                     SpatialFields: useOcr ? recognizedPage?.Fields : null, GuideVersion: documentGuideVersion));
                 log.Write($"PDF page {pageNo}/{count}: {(useOcr ? "OCR" : "embedded text")}, {Math.Max(embedded.Length, recognized.Length)} characters.");
-                ReportPageProgress(progress, pageNo, count);
+                progress?.Report(new ExtractionProgress((int)Math.Round(pageNo * 60.0 / count), $"Reading PDF page {pageNo:N0} of {count:N0}"));
             }
         }
         finally { GC.KeepAlive(renderedPdf); }
@@ -291,33 +351,41 @@ public sealed class DocumentExtractor
         var effectivePagesPerForm = pagesPerForm > 0 ? pagesPerForm : count % 2 == 0 ? 2 : 0;
         var groups = GroupForms(pages, effectivePagesPerForm);
         log.Write($"PDF segmentation completed: {count} page(s), {groups.Count} form(s).");
-        progress?.Report(new ExtractionProgress(60, $"Prepared {groups.Count:N0} forms for field checks", count, count));
         if (renderedPdf is not null && ocr is not null)
         {
             var courseCellsRead = 0;
-            for (var groupIndex = 0; groupIndex < groups.Count; groupIndex++)
+            for (var index = 0; index < groups.Count; index++)
             {
-                var group = groups[groupIndex];
+                var group = groups[index];
                 token.ThrowIfCancellationRequested();
-                if (group[0].PageNo <= 0)
+                if (group[0].PageNo > 0)
                 {
-                    ReportCourseProgress(progress, groupIndex + 1, groups.Count);
-                    continue;
-                }
-                var current = group[0].SpatialFields is { } spatial
-                    ? NormalizeCourseOffered(spatial.CourseOffered)
-                    : "";
-                if (string.IsNullOrWhiteSpace(current)) current = GetCourseOffered(group[0].Text);
-                if (string.IsNullOrWhiteSpace(current))
-                {
-                    var cellText = await RecognizeCourseOfferedCellAsync(renderedPdf, ocr, group[0].PageNo - 1, token);
-                    if (NormalizeCourseOfferedCell(cellText).Length > 0)
+                    var headerCells = await RecognizePrintedIdentityCellsAsync(renderedPdf, ocr, group[0].PageNo - 1,
+                        group[0].SpatialFields, token);
+                    group[0] = group[0] with
                     {
-                        group[0] = group[0] with { CourseOfferedCell = cellText };
-                        courseCellsRead++;
+                        InstitutionCell = headerCells.Institution,
+                        CorrectionalUnitCell = headerCells.CorrectionalUnit,
+                        StudentNameCell = headerCells.StudentName,
+                        PrisonNumberCell = headerCells.PrisonNumber,
+                        CourseAppliedCell = headerCells.CourseApplied
+                    };
+
+                    var current = group[0].SpatialFields is { } spatial
+                        ? NormalizeCourseOffered(spatial.CourseOffered)
+                        : "";
+                    if (string.IsNullOrWhiteSpace(current)) current = GetCourseOffered(group[0].Text);
+                    if (string.IsNullOrWhiteSpace(current))
+                    {
+                        var cellText = await RecognizeCourseOfferedCellAsync(renderedPdf, ocr, group[0].PageNo - 1, token);
+                        if (NormalizeCourseOfferedCell(cellText, offeredCell: true).Length > 0)
+                        {
+                            group[0] = group[0] with { CourseOfferedCell = cellText };
+                            courseCellsRead++;
+                        }
                     }
                 }
-                ReportCourseProgress(progress, groupIndex + 1, groups.Count);
+                progress?.Report(new ExtractionProgress(60 + (int)Math.Round((index + 1) * 10.0 / Math.Max(1, groups.Count)), "Checking course offered"));
             }
             log.Write($"Dedicated Course Offered cell OCR recovered {courseCellsRead} previously unreadable level(s).");
         }
@@ -327,13 +395,10 @@ public sealed class DocumentExtractor
             {
                 var frontPages = groups.Select(group => group[0].PageNo)
                     .Where(pageNo => pageNo > 0).Distinct().ToArray();
-                progress?.Report(new ExtractionProgress(70, $"Recognizing subjects on {frontPages.Length:N0} forms", 0, frontPages.Length, true));
-                var subjectPageProgress = new Progress<int>(completed =>
-                {
-                    var percent = 70 + (int)Math.Floor(28d * completed / Math.Max(1, frontPages.Length));
-                    progress?.Report(new ExtractionProgress(percent, $"Recognizing subject choices · {completed:N0}/{frontPages.Length:N0} forms", completed, frontPages.Length));
-                });
-                var recognizedSubjects = await subjectOcrWorker.RecognizeAsync(path, frontPages, token, pageProgress: subjectPageProgress);
+                progress?.Report(new ExtractionProgress(70, "Reading handwritten subject choices"));
+                var subjectProgress = new Progress<ExtractionProgress>(item => progress?.Report(
+                    new ExtractionProgress(70 + (int)Math.Round(Math.Clamp(item.Percent, 0, 100) * 0.27), item.Message)));
+                var recognizedSubjects = await subjectOcrWorker.RecognizeWithProgressAsync(path, frontPages, token, progress: subjectProgress);
                 foreach (var group in groups)
                 {
                     if (group[0].PageNo > 0 && recognizedSubjects.TryGetValue(group[0].PageNo, out var pageResult))
@@ -359,28 +424,16 @@ public sealed class DocumentExtractor
                 log.Write($"Offline subject-recognition stage failed ({ex.GetType().Name}); subject fields need manual review.");
             }
         }
-        progress?.Report(new ExtractionProgress(99, "Preparing extracted records"));
-        var extractedRecords = groups.Select(group =>
+        progress?.Report(new ExtractionProgress(98, "Preparing extracted forms"));
+        var records = groups.Select(group =>
         {
             var record = ParseForm(group, Path.GetFileName(path), path);
             record.FirstPage = group[0].PageNo;
             record.LastPage = group[^1].PageNo;
             return record;
         }).ToList();
-        progress?.Report(new ExtractionProgress(100, $"Extraction complete · {extractedRecords.Count:N0} forms"));
-        return extractedRecords;
-    }
-
-    private static void ReportPageProgress(IProgress<ExtractionProgress>? progress, int pageNo, int totalPages)
-    {
-        var percent = (int)Math.Floor(60d * pageNo / Math.Max(1, totalPages));
-        progress?.Report(new ExtractionProgress(percent, $"Reading PDF pages · {pageNo:N0}/{totalPages:N0}", pageNo, totalPages));
-    }
-
-    private static void ReportCourseProgress(IProgress<ExtractionProgress>? progress, int current, int total)
-    {
-        var percent = 60 + (int)Math.Floor(10d * current / Math.Max(1, total));
-        progress?.Report(new ExtractionProgress(percent, $"Checking course level · {current:N0}/{total:N0} forms", current, total));
+        progress?.Report(new ExtractionProgress(100, "Finished this document"));
+        return records;
     }
 
     private static async Task<RecognizedPage> RecognizePageAsync(WindowsPdfDocument pdf, OcrEngine ocr, int pageIndex, CancellationToken token)
@@ -394,8 +447,7 @@ public sealed class DocumentExtractor
         using var bitmap = await decoder.GetSoftwareBitmapAsync();
         var result = await ocr.RecognizeAsync(bitmap);
         token.ThrowIfCancellationRequested();
-        return new RecognizedPage(result.Text ?? "", ExtractSpatialFields(result, bitmap.PixelWidth, bitmap.PixelHeight),
-            ExtractPrisonNumber(result, bitmap.PixelWidth, bitmap.PixelHeight));
+        return new RecognizedPage(result.Text ?? "", ExtractSpatialFields(result, bitmap.PixelWidth, bitmap.PixelHeight));
     }
 
     private static async Task<string> RecognizeCourseOfferedCellAsync(WindowsPdfDocument pdf, OcrEngine ocr, int pageIndex, CancellationToken token)
@@ -408,6 +460,73 @@ public sealed class DocumentExtractor
         var decoder = await BitmapDecoder.CreateAsync(stream);
         using var crop = await CropCourseCellAsync(decoder);
         return (await ocr.RecognizeAsync(crop)).Text ?? "";
+    }
+
+    private static async Task<PrintedIdentityCells> RecognizePrintedIdentityCellsAsync(
+        WindowsPdfDocument pdf, OcrEngine ocr, int pageIndex, SpatialFields? anchors, CancellationToken token)
+    {
+        using var page = pdf.GetPage((uint)pageIndex);
+        using var stream = new InMemoryRandomAccessStream();
+        await page.RenderToStreamAsync(stream);
+        token.ThrowIfCancellationRequested();
+        stream.Seek(0);
+        var decoder = await BitmapDecoder.CreateAsync(stream);
+
+        async Task<string> ReadCell(double valueStartX, double valueEndX, double? centerY, double height)
+        {
+            if (centerY is not { } center) return "";
+            // Use the printed table divider as the crop boundary. OCR label boxes
+            // can cross that divider and clip the first character of the value.
+            var left = Math.Clamp(valueStartX, 0, valueEndX - 0.025);
+            var width = valueEndX - left;
+            var top = Math.Clamp(center - height / 2, 0, 1 - height);
+            var bounds = new BitmapBounds
+            {
+                X = (uint)(decoder.PixelWidth * left),
+                Y = (uint)(decoder.PixelHeight * top),
+                Width = (uint)(decoder.PixelWidth * width),
+                Height = (uint)(decoder.PixelHeight * height)
+            };
+            var transform = new BitmapTransform { Bounds = bounds, InterpolationMode = BitmapInterpolationMode.Cubic };
+            using var crop = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+                transform, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+            token.ThrowIfCancellationRequested();
+            return (await ocr.RecognizeAsync(crop)).Text ?? "";
+        }
+
+        // The form is a fixed printed table. Read each value cell independently so
+        // OCR cannot absorb adjacent labels or values from neighboring rows.
+        // The first two columns are fixed by the printed template; anchors supply
+        // the row position, not the crop's horizontal boundary.
+        var institutionRowY = anchors?.InstitutionCenterY ?? anchors?.CorrectionalUnitCenterY;
+        var prisonNumberCrops = string.Join("\n",
+            await ReadCell(0.680, 0.990, anchors?.PrisonNumberCenterY, 0.070),
+            await ReadCell(0.640, 0.990, anchors?.PrisonNumberCenterY, 0.070));
+        return new PrintedIdentityCells(
+            await ReadCell(0.145, 0.535, institutionRowY, 0.040),
+            await ReadCell(0.720, 0.990, institutionRowY, 0.045),
+            await ReadCell(0.145, 0.535, anchors?.NameCenterY, 0.047),
+            prisonNumberCrops,
+            await ReadCell(0.145, 0.535, anchors?.CourseAppliedCenterY, 0.045));
+    }
+
+    private static string NormalizeHeaderCell(string value, int maxLength)
+    {
+        value = Normalize(value).Trim(' ', ':', '.', '-', '_');
+        if (value.Length == 0 || value.Length > maxLength ||
+            Regex.IsMatch(value, @"(?i)institution|correctional|course\s*applied|subject\s*choices|prison\s*no|\bname\b|prison\s*school|acceptance|course\s*offered"))
+            return "";
+        return value;
+    }
+
+    private static string NormalizeInstitutionCode(string value)
+    {
+        var code = Regex.Replace(NormalizeHeaderCell(value, 12).ToUpperInvariant(), @"\s+", "");
+        if (Regex.IsMatch(code, @"^[A-Z]{1,3}\d{1,2}$")) return code;
+        // Institution identifiers on these forms are letter-plus-number codes;
+        // OCR often reads a final 1 as I or L.
+        if (Regex.IsMatch(code, @"^[A-Z]{1,3}[IL]$")) return code[..^1] + "1";
+        return "";
     }
 
     private static SpatialFields ExtractSpatialFields(OcrResult result, int imageWidth, int imageHeight)
@@ -423,23 +542,98 @@ public sealed class DocumentExtractor
         double? FindY(Func<OcrToken, bool> predicate) => words.Where(predicate)
             .Select(word => (double?)((word.Top + word.Bottom) / 2)).Order().FirstOrDefault();
 
-        var institutionY = FindY(word => word.Normalized.StartsWith("instit", StringComparison.Ordinal) && word.Left < 0.24 && word.Top < 0.25);
-        var nameY = FindY(word => word.Normalized == "name" && word.Left < 0.20 && word.Top < 0.28);
+        var institutionLabelWord = words.Where(word => word.Normalized.StartsWith("instit", StringComparison.Ordinal) &&
+                                                        word.Left < 0.24 && word.Top < 0.25)
+            .OrderBy(word => word.Top).FirstOrDefault();
+        var correctionalLabelWord = words.Where(word => word.Normalized.StartsWith("correction", StringComparison.Ordinal) &&
+                                                         word.Left is > 0.48 and < 0.76 && word.Top < 0.25)
+            .OrderBy(word => word.Top).FirstOrDefault();
+        var unitLabelWord = words.Where(word => word.Normalized.StartsWith("unit", StringComparison.Ordinal) &&
+                                                 word.Left is > 0.48 and < 0.76 && word.Top < 0.25)
+            .OrderBy(word => word.Top).FirstOrDefault();
+        // The first line of this wrapped label shares the row baseline with the
+        // value. Averaging both label lines moves the crop down and can miss it.
+        double? correctionalUnitY = correctionalLabelWord is not null
+            ? (correctionalLabelWord.Top + correctionalLabelWord.Bottom) / 2
+            : unitLabelWord is not null ? (unitLabelWord.Top + unitLabelWord.Bottom) / 2 : null;
+        var correctionalUnitValueStartX = words.Where(word => word.Left is > 0.48 and < 0.76 && word.Top < 0.25 &&
+                                                               (word.Normalized.StartsWith("correction", StringComparison.Ordinal) ||
+                                                                word.Normalized.StartsWith("unit", StringComparison.Ordinal)))
+            .Select(word => (double?)word.Right).Max();
+        if (correctionalUnitValueStartX is not null) correctionalUnitValueStartX += 0.002;
+        double? institutionValueStartX = institutionLabelWord is null ? null : institutionLabelWord.Right + 0.002;
+        double? institutionY = institutionLabelWord is null
+            ? correctionalUnitY
+            : (institutionLabelWord.Top + institutionLabelWord.Bottom) / 2;
+        var prisonLabelMatch = words.Where(word => word.Normalized.StartsWith("prison", StringComparison.Ordinal) &&
+                                                    word.Left > 0.50 && word.Top is > 0.10 and < 0.30)
+            .Select(prisonWord => new
+            {
+                Prison = prisonWord,
+                No = prisonWord.Normalized.StartsWith("prisonno", StringComparison.Ordinal)
+                    ? prisonWord
+                    : words.Where(word => word.Normalized.StartsWith("no", StringComparison.Ordinal) &&
+                                          word.Left > prisonWord.Left &&
+                                          Math.Abs((word.Top + word.Bottom - prisonWord.Top - prisonWord.Bottom) / 2) < 0.025)
+                        .OrderBy(word => word.Left).FirstOrDefault()
+            })
+            .Where(match => match.No is not null)
+            .OrderBy(match => match.Prison.Top).FirstOrDefault();
+        // The page heading also contains “Prison School”. Require the adjacent
+        // “No.” label (or a combined “PrisonNo” OCR token) so it cannot anchor
+        // the ID crop on the Correctional Unit row above the actual number.
+        var prisonLabelWord = prisonLabelMatch?.Prison;
+        var noLabelWord = prisonLabelMatch?.No;
+        double? prisonNumberValueStartX = prisonLabelWord is null ? null : Math.Max(prisonLabelWord.Right, noLabelWord?.Right ?? 0) + 0.002;
+        var prisonNumberY = prisonLabelWord is null ? null : (double?)((prisonLabelWord.Top + prisonLabelWord.Bottom) / 2);
+        var nameLabelWord = words.Where(word => (word.Normalized.StartsWith("name", StringComparison.Ordinal) ||
+                                                 word.Normalized.StartsWith("narne", StringComparison.Ordinal) ||
+                                                 word.Normalized.StartsWith("nane", StringComparison.Ordinal)) &&
+                                                 word.Left < 0.20 && word.Top < 0.30)
+            .OrderBy(word => word.Top).FirstOrDefault();
+        var nameY = nameLabelWord is null ? null : (double?)((nameLabelWord.Top + nameLabelWord.Bottom) / 2);
+        double? studentNameValueStartX = nameLabelWord is null ? null : nameLabelWord.Right + 0.002;
         var appliedWord = words.Where(word => word.Normalized.StartsWith("appli", StringComparison.Ordinal) && word.Left < 0.20 && word.Top is > 0.10 and < 0.30)
             .OrderBy(word => word.Top).FirstOrDefault();
         var courseWord = appliedWord is null ? null : words
             .Where(word => word.Normalized.StartsWith("course", StringComparison.Ordinal) && word.Left < 0.22 &&
                            Math.Abs((word.Top + word.Bottom) / 2 - (appliedWord.Top + appliedWord.Bottom) / 2) < 0.04)
             .OrderBy(word => Math.Abs(word.Left - appliedWord.Left)).FirstOrDefault();
-        double? courseY = appliedWord is null ? null : Math.Min(
-            courseWord is null ? double.MaxValue : (courseWord.Top + courseWord.Bottom) / 2,
-            (appliedWord.Top + appliedWord.Bottom) / 2);
+        var leftCourseWord = words.Where(word => word.Normalized.StartsWith("course", StringComparison.Ordinal) &&
+                                                  word.Left < 0.24 && word.Top is > 0.12 and < 0.34)
+            .OrderBy(word => word.Top).FirstOrDefault();
+        double? courseY = appliedWord is null
+            ? leftCourseWord is null ? null : (double?)((leftCourseWord.Top + leftCourseWord.Bottom) / 2)
+            : Math.Min(courseWord is null ? double.MaxValue : (courseWord.Top + courseWord.Bottom) / 2,
+                (appliedWord.Top + appliedWord.Bottom) / 2);
+        var courseAppliedValueStartX = new[] { appliedWord?.Right, courseWord?.Right, leftCourseWord?.Right }
+            .Where(value => value is not null).Select(value => value!.Value).DefaultIfEmpty(double.NaN).Max();
+        double? courseValueStart = double.IsNaN(courseAppliedValueStartX) ? null : courseAppliedValueStartX + 0.002;
+        if (nameY is null && institutionY is { } institutionAnchor && courseY is { } courseAnchor && courseAnchor > institutionAnchor)
+            nameY = (institutionAnchor + courseAnchor) / 2;
+        if (institutionY is null && nameY is { } nameAnchor && courseY is { } courseAnchorForInstitution && courseAnchorForInstitution > nameAnchor)
+            institutionY = nameAnchor - (courseAnchorForInstitution - nameAnchor);
+        if (courseY is null && institutionY is { } institutionAnchorForCourse && nameY is { } nameAnchorForCourse && nameAnchorForCourse > institutionAnchorForCourse)
+            courseY = nameAnchorForCourse + (nameAnchorForCourse - institutionAnchorForCourse);
+
         var subjectY = courseY is null ? null : FindY(word => word.Normalized.StartsWith("subject", StringComparison.Ordinal) &&
             word.Left < 0.20 && (word.Top + word.Bottom) / 2 > courseY && word.Top < 0.36);
 
         if (institutionY is null || nameY is null || courseY is null || subjectY is null ||
             institutionY >= nameY || nameY >= courseY || courseY >= subjectY)
-            return SpatialFields.Empty;
+            return SpatialFields.Empty with
+            {
+                InstitutionCenterY = institutionY,
+                NameCenterY = nameY,
+                CourseAppliedCenterY = courseY,
+                PrisonNumberCenterY = prisonNumberY,
+                CorrectionalUnitCenterY = correctionalUnitY,
+                InstitutionValueStartX = institutionValueStartX,
+                CorrectionalUnitValueStartX = correctionalUnitValueStartX,
+                StudentNameValueStartX = studentNameValueStartX,
+                PrisonNumberValueStartX = prisonNumberValueStartX,
+                CourseAppliedValueStartX = courseValueStart
+            };
 
         var firstBoundary = (institutionY.Value + nameY.Value) / 2;
         var secondBoundary = (nameY.Value + courseY.Value) / 2;
@@ -461,33 +655,10 @@ public sealed class DocumentExtractor
             Region(leftValueStart, leftValueEnd, firstBoundary, secondBoundary),
             Region(rightValueStart, rightValueEnd, firstBoundary, secondBoundary),
             Region(leftValueStart, leftValueEnd, secondBoundary, valuesEnd),
-            Region(rightValueStart, rightValueEnd, secondBoundary, valuesEnd));
-    }
-
-    private static string ExtractPrisonNumber(OcrResult result, int imageWidth, int imageHeight)
-    {
-        var pageText = Regex.Replace((result.Text ?? "").ToUpperInvariant(), @"[^A-Z0-9]", "");
-        var pageMatch = Regex.Match(pageText, @"C\d{9}[WY]|L\d{9}");
-        if (pageMatch.Success) return pageMatch.Value;
-
-        var words = result.Lines.SelectMany(line => line.Words.Select(word => new OcrToken(
-            word.Text.Trim(), NormalizeOcrToken(word.Text), word.BoundingRect.X / imageWidth,
-            word.BoundingRect.Y / imageHeight,
-            (word.BoundingRect.X + word.BoundingRect.Width) / imageWidth,
-            (word.BoundingRect.Y + word.BoundingRect.Height) / imageHeight, 0)))
-            .Where(word => word.Text.Length > 0).ToList();
-        var label = words.Where(word => word.Left is > 0.45 and < 0.72 && word.Top is > 0.12 and < 0.26 &&
-                                         (word.Normalized.StartsWith("prison", StringComparison.Ordinal) || word.Normalized is "no" or "no:"))
-            .OrderBy(word => word.Top).ThenBy(word => word.Left).FirstOrDefault();
-        if (label is null) return "";
-
-        var labelY = (label.Top + label.Bottom) / 2;
-        var valueText = string.Concat(words.Where(word => word.Left >= label.Right - 0.004 && word.Left < 0.97 &&
-                                                           Math.Abs((word.Top + word.Bottom) / 2 - labelY) < 0.025)
-            .OrderBy(word => word.Left).Select(word => word.Text));
-        var compact = Regex.Replace(valueText.ToUpperInvariant(), @"[^A-Z0-9]", "");
-        var match = Regex.Match(compact, @"C\d{9}[WY]|L\d{9}");
-        return match.Success ? match.Value : "";
+            Region(rightValueStart, rightValueEnd, secondBoundary, valuesEnd),
+            institutionY, nameY, courseY, prisonNumberY, correctionalUnitY,
+            institutionValueStartX, correctionalUnitValueStartX, studentNameValueStartX,
+            prisonNumberValueStartX, courseValueStart);
     }
 
     private static string NormalizeOcrToken(string value) => Regex.Replace(value ?? "", @"[^\p{L}\p{N}:]", "").ToLowerInvariant();
@@ -541,12 +712,15 @@ public sealed class DocumentExtractor
             FirstPage = pages[0].PageNo,
             LastPage = pages[^1].PageNo,
             ExtractionMethod = string.Join(" + ", pages.Select(page => page.Method).Distinct()),
-            Institution = GetField(pages[0], spatial => spatial.Institution, "Institution", "Correctional Unit"),
-            CorrectionalUnit = GetField(pages[0], spatial => spatial.CorrectionalUnit, "Correctional Unit", "Name"),
-            StudentName = GetField(pages[0], spatial => spatial.StudentName, "Name", "Prison No."),
-            PrisonNumber = GetField(pages[0], spatial => spatial.PrisonNumber, "Prison No.", "Course Applied"),
-            CourseApplied = GetField(pages[0], spatial => spatial.CourseApplied, "Course Applied", "Course Offered by Prison School"),
-            CourseOffered = NormalizeCourseOfferedCell(pages[0].CourseOfferedCell) is { Length: > 0 } cellCourse ? cellCourse :
+            Institution = GetHeaderField(pages[0], pages[0].InstitutionCell, spatial => spatial.Institution,
+                "Institution", "Correctional Unit", 32, NormalizeInstitutionCode),
+            CorrectionalUnit = GetHeaderField(pages[0], pages[0].CorrectionalUnitCell, spatial => spatial.CorrectionalUnit,
+                "Correctional Unit", "Name", 48, NormalizeCorrectionalUnitCandidate),
+            StudentName = GetHeaderField(pages[0], pages[0].StudentNameCell, spatial => spatial.StudentName,
+                "Name", "Prison No.", 96, NormalizeStudentNameCandidate),
+            PrisonNumber = GetPrisonNumberField(pages[0]),
+            CourseApplied = GetHeaderField(pages[0], pages[0].CourseAppliedCell, spatial => spatial.CourseApplied, "Course Applied", "Course Offered by Prison School", 80),
+            CourseOffered = NormalizeCourseOfferedCell(pages[0].CourseOfferedCell, offeredCell: true) is { Length: > 0 } cellCourse ? cellCourse :
                 pages[0].SpatialFields is { } spatial
                     ? NormalizeCourseOfferedCell(spatial.CourseOffered, offeredCell: true) is { Length: > 0 } spatialCourse ? spatialCourse : GetCourseOffered(front)
                     : GetCourseOffered(front),
@@ -569,6 +743,8 @@ public sealed class DocumentExtractor
             ApplicantDate = GetDateAfter(front, "Signature of Applicant", "Name & Signature of Witnessing Officer"),
             WitnessDate = GetDateAfter(front, "Name & Signature of Witnessing Officer", "Please return this form")
         };
+        if (record.StudentName.Trim().Length <= 3 || SameShortCode(record.StudentName, record.Institution)) record.StudentName = "";
+        if (SameShortCode(record.PrisonNumber, record.Institution)) record.PrisonNumber = "";
         var recognizedSubject = record.SubjectChoices
             .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .Any(choice => SubjectNormalizer.Normalize(choice) is not null);
@@ -585,6 +761,15 @@ public sealed class DocumentExtractor
         record.Confidence = coveredFields / 7.0;
         record.ReviewStatus = ReviewStatusEvaluator.Evaluate(record);
         return record;
+    }
+
+    private static bool SameShortCode(string left, string right)
+    {
+        var a = Regex.Replace(left ?? "", @"[^A-Za-z0-9]", "").ToUpperInvariant();
+        var b = Regex.Replace(right ?? "", @"[^A-Za-z0-9]", "").ToUpperInvariant();
+        if (a.Length is 0 or > 8 || b.Length is 0 or > 8) return false;
+        static string NormalizeCode(string value) => value.Replace('I', '1').Replace('L', '1').Replace('O', '0');
+        return NormalizeCode(a) == NormalizeCode(b);
     }
 
     private static string GetDateAfter(string text, string anchor, string endAnchor)
@@ -611,8 +796,90 @@ public sealed class DocumentExtractor
         return value.Length > 240 ? value[..240].Trim() : value;
     }
 
-    private static string GetField(PageText page, Func<SpatialFields, string> spatialSelector, string label, string nextLabel) =>
-        page.SpatialFields is { } spatial ? spatialSelector(spatial) : GetField(page.Text, label, nextLabel);
+    private static string GetField(PageText page, Func<SpatialFields, string> spatialSelector, string label, string nextLabel)
+    {
+        // Spatial parsing is deliberately conservative and can return an empty
+        // value when a printed anchor is missed. Keep its value when available,
+        // but fall back to the recognized page text for this field when it is
+        // blank; otherwise one missed anchor suppresses every typed field.
+        var spatialValue = page.SpatialFields is { } spatial
+            ? spatialSelector(spatial)
+            : "";
+        return !string.IsNullOrWhiteSpace(spatialValue)
+            ? spatialValue
+            : GetField(page.Text, label, nextLabel);
+    }
+
+    private static string GetHeaderField(PageText page, string cellValue, Func<SpatialFields, string> spatialSelector,
+        string label, string nextLabel, int maxLength, Func<string, string>? normalizeCandidate = null)
+    {
+        var candidates = new List<string> { cellValue };
+        if (page.SpatialFields is { } spatial) candidates.Add(spatialSelector(spatial));
+        candidates.Add(GetField(page.Text, label, nextLabel));
+        foreach (var candidate in candidates.SelectMany(value => value.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)))
+        {
+            var normalized = normalizeCandidate?.Invoke(candidate) ?? NormalizeHeaderCell(candidate, maxLength);
+            if (normalized.Length > 0 && normalized.Length <= maxLength) return normalized;
+        }
+        return "";
+    }
+
+    private static string NormalizeStudentNameCandidate(string value)
+    {
+        var name = NormalizeHeaderCell(value, 96);
+        if (name.Length <= 3) return "";
+        if (Regex.IsMatch(name, @"(?i)^[A-Z]{1,3}\d{1,2}$") ||
+            Regex.IsMatch(name, @"^[A-Z]?\d{7,12}[A-Z]?$")) return "";
+        return name;
+    }
+
+    private static string NormalizeCorrectionalUnitCandidate(string value)
+    {
+        var unit = NormalizeHeaderCell(value, 48).ToUpperInvariant();
+        unit = Regex.Replace(unit, @"^(?:CORRECTIONAL\s+)?UNIT\s*:?\s*", "");
+        unit = Regex.Replace(unit, @"^T\s+(?=[A-Z]{2,10}$)", "");
+        unit = Regex.Replace(unit, @"[\u2010-\u2015\u2212_/]", "-");
+        unit = Regex.Replace(unit, @"\s*[-]\s*", "-");
+        unit = Regex.Replace(unit, @"\s+", "");
+        if (Regex.IsMatch(unit, @"^(?:[A-Z]{2,10}|[A-Z]?\d{1,3}(?:-\d{1,3}){0,4}|[A-Z]{1,4}\d{1,3}(?:-\d{1,3}){0,3})$"))
+            return unit;
+        return "";
+    }
+
+    private static string GetPrisonNumberField(PageText page)
+    {
+        // Check independent OCR views in order. A partial crop must not mask a
+        // complete page-level reading; invalid fragments are left blank for review.
+        var candidates = page.PrisonNumberCell.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).ToList();
+        if (page.SpatialFields is { } spatial) candidates.Add(spatial.PrisonNumber);
+        candidates.Add(GetField(page.Text, "Prison No.", "Course Applied"));
+        var validCandidates = candidates.Select(NormalizePrisonNumberCandidate)
+            .Where(value => value.Length > 0).GroupBy(value => value, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(group => group.Count()).ToArray();
+        if (validCandidates.Length == 0) return "";
+        if (validCandidates.Length > 1 && validCandidates[0].Count() == validCandidates[1].Count()) return "";
+        return validCandidates[0].Key;
+    }
+
+    private static string NormalizePrisonNumberCandidate(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        var text = value.ToUpperInvariant();
+        text = Regex.Replace(text, @"\bPRISON\s*NO\.?\s*:?[\s]*", " ");
+        text = Regex.Replace(text, @"\bNO\.?\s*:?\s*", " ");
+        foreach (Match match in Regex.Matches(text, @"[A-Z0-9]{9,12}"))
+        {
+            var token = match.Value;
+            if (!Regex.IsMatch(token, @"^[A-Z][0-9OQI]{9}[A-Z]?$")) continue;
+            var prefix = token[..1];
+            var suffix = char.IsLetter(token[^1]) ? token[^1].ToString() : "";
+            var digitEnd = suffix.Length == 0 ? token.Length : token.Length - 1;
+            var digits = token[1..digitEnd].Replace('O', '0').Replace('Q', '0').Replace('I', '1');
+            if (!Regex.IsMatch(digits, @"^\d{9}$")) continue;
+            return prefix + digits + suffix;
+        }
+        return "";
+    }
 
     private static string GetCourseOffered(string text)
     {
@@ -652,9 +919,18 @@ public sealed class DocumentExtractor
     {
         var normalized = NormalizeCourseOffered(value);
         if (normalized.Length > 0) return normalized;
+        var courseCellContext = offeredCell || Regex.IsMatch(value ?? "", @"(?i)course\s+offered|prison\s+school|\boffered\b");
+        if (courseCellContext)
+        {
+            // In this fixed printed cell, OCR often mistakes the letter G for 6
+            // (for example, "G2" becomes "62"). Do not apply this to general
+            // page text, where a bare number could be unrelated data.
+            var confusedLevel = Regex.Match(value ?? "", @"(?i)(?<![\p{L}\p{N}])6\s*([123])(?!\d)");
+            if (confusedLevel.Success) return "G" + confusedLevel.Groups[1].Value;
+        }
         var hasLevel = Regex.IsMatch(value ?? "", @"(?i)\bLEVEL\b");
         var hasGLevel = Regex.IsMatch(value ?? "", @"(?i)\bG\s*[123]\b");
-        var hasOfferLabel = Regex.IsMatch(value ?? "", @"(?i)course\s+offered|prison\s+school");
+        var hasOfferLabel = courseCellContext;
         return hasLevel && !hasGLevel && (offeredCell || hasOfferLabel) ? "A LEVEL" : "";
     }
 
@@ -690,11 +966,19 @@ public sealed class DocumentExtractor
         double SubjectMinimumConfidence = 0, SpatialFields? SpatialFields = null, string RecognizedDecision = "", string CourseOfferedCell = "",
         double AcceptScore = 0, double RejectScore = 0, Dictionary<int, double>? SubjectRowConfidences = null,
         Dictionary<int, int[]>? SubjectRowEvidenceBoxes = null, int[]? DecisionEvidenceBox = null,
-        string RecognitionModelVersion = "", string GuideVersion = "unresolved");
-    private sealed record RecognizedPage(string Text, SpatialFields Fields, string PrisonNumber);
+        string RecognitionModelVersion = "", string GuideVersion = "unresolved", string InstitutionCell = "", string CorrectionalUnitCell = "",
+        string StudentNameCell = "", string PrisonNumberCell = "", string CourseAppliedCell = "");
+    private sealed record RecognizedPage(string Text, SpatialFields Fields);
+    private sealed record PrintedIdentityCells(string Institution, string CorrectionalUnit, string StudentName,
+        string PrisonNumber, string CourseApplied);
     private sealed record OcrToken(string Text, string Normalized, double Left, double Top, double Right, double Bottom, int LineIndex);
     private sealed record SpatialFields(string Institution, string CorrectionalUnit, string StudentName,
-        string PrisonNumber, string CourseApplied, string CourseOffered)
+        string PrisonNumber, string CourseApplied, string CourseOffered,
+        double? InstitutionCenterY = null, double? NameCenterY = null, double? CourseAppliedCenterY = null,
+        double? PrisonNumberCenterY = null, double? CorrectionalUnitCenterY = null,
+        double? InstitutionValueStartX = null, double? CorrectionalUnitValueStartX = null,
+        double? StudentNameValueStartX = null, double? PrisonNumberValueStartX = null,
+        double? CourseAppliedValueStartX = null)
     {
         public static SpatialFields Empty { get; } = new("", "", "", "", "", "");
     }

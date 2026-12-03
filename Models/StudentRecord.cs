@@ -19,6 +19,7 @@ public sealed class StudentRecord : INotifyPropertyChanged
     public double Confidence { get; set; }
     public double SubjectConfidence { get; set; }
     public double SubjectMinimumConfidence { get; set; }
+    public int[] LearnedSubjectSlots { get; set; } = [];
     public Dictionary<int, double> SubjectRowConfidences { get; set; } = [];
     public Dictionary<int, int[]> SubjectRowEvidenceBoxes { get; set; } = [];
     public double AcceptScore { get; set; }

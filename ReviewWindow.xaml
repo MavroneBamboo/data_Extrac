@@ -7,14 +7,20 @@
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <DockPanel Grid.Row="0" Margin="0,0,0,14">
       <StackPanel><TextBlock Text="Verify this form" FontSize="22" FontWeight="Bold" Foreground="{StaticResource Ink}"/><TextBlock x:Name="SourceLabel" Foreground="{StaticResource Muted}" Margin="0,4,0,0"/></StackPanel>
-      <Button x:Name="OpenSourceButton" DockPanel.Dock="Right" Content="Open source PDF" Click="OpenSource_Click" Background="#EAF0FF" Foreground="{StaticResource Blue}"/>
+      <Button x:Name="OpenSourceButton" DockPanel.Dock="Right" Content="Open source document" Click="OpenSource_Click" Background="#EAF0FF" Foreground="{StaticResource Blue}"/>
     </DockPanel>
     <Grid Grid.Row="1">
       <Grid.ColumnDefinitions><ColumnDefinition Width="1.15*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="0.85*"/></Grid.ColumnDefinitions>
       <Border Grid.Column="0" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="14" Padding="10">
         <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-          <TextBlock Text="Source form page" FontWeight="Bold" Foreground="{StaticResource Ink}" Margin="4,2,4,8"/>
-          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+          <DockPanel Grid.Row="0" Margin="4,2,4,8" LastChildFill="True">
+            <StackPanel x:Name="SourcePreviewModeButtons" DockPanel.Dock="Right" Orientation="Horizontal" Visibility="Collapsed">
+              <Button x:Name="FocusedViewButton" Content="Focus area" Tag="Focus" Click="PreviewView_Click" Background="#EAF0FF" Foreground="{StaticResource Blue}" Padding="8,4" Margin="0,0,4,0" Visibility="Collapsed"/>
+              <Button x:Name="FullPageViewButton" Content="Full page" Tag="Full" Click="PreviewView_Click" Background="Transparent" Foreground="{StaticResource Muted}" Padding="8,4" Visibility="Collapsed"/>
+            </StackPanel>
+            <TextBlock x:Name="SourcePreviewHeading" Text="Source form page" FontWeight="Bold" Foreground="{StaticResource Ink}" VerticalAlignment="Center"/>
+          </DockPanel>
+          <ScrollViewer x:Name="SourceScrollViewer" Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
             <Grid><Image x:Name="SourcePreview" Stretch="Uniform"/><TextBlock x:Name="PreviewUnavailable" Text="Page preview is unavailable. Open the source document to verify this form." TextWrapping="Wrap" Foreground="{StaticResource Muted}" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="24"/></Grid>
           </ScrollViewer>
         </Grid>
@@ -25,6 +31,9 @@
             <StackPanel>
               <TextBlock Text="Check the extracted values" FontSize="16" FontWeight="Bold" Foreground="{StaticResource Ink}"/>
               <TextBlock Text="Compare each field with the source page. Correct it before confirming." TextWrapping="Wrap" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,4,0,16"/>
+              <Border x:Name="ReviewQueueBanner" Background="#FFF7E6" CornerRadius="8" Padding="10" Margin="0,0,0,12" Visibility="Collapsed">
+                <TextBlock x:Name="ReviewQueueText" TextWrapping="Wrap" Foreground="#8A5B00" FontWeight="SemiBold"/>
+              </Border>
               <TextBlock Text="Course offered by Prison School" FontWeight="SemiBold" Foreground="{StaticResource Ink}"/>
               <ComboBox x:Name="CourseOfferedBox" Height="38" Margin="0,5,0,14"/>
               <TextBlock Text="Subject choices: select each source row from the page-2 catalog" FontWeight="SemiBold" Foreground="{StaticResource Ink}"/>
@@ -39,8 +48,8 @@
                 <TextBlock Text="6" Grid.Row="5" VerticalAlignment="Center"/><ComboBox x:Name="Subject6Box" Grid.Row="5" Grid.Column="1" Margin="2" IsEditable="True" IsTextSearchEnabled="True" StaysOpenOnEdit="True" ToolTip="Choose a known subject or type an unlisted entry"/><ComboBox x:Name="Subject6State" Grid.Row="5" Grid.Column="2" Margin="2"/>
               </Grid>
               <StackPanel Orientation="Horizontal" Margin="0,-8,0,12">
-                <Button x:Name="ApplyLearningSuggestionsButton" Content="Apply active suggestions" Click="ApplyLearningSuggestions_Click" Background="#FFF7E6" Foreground="#8A5B00" Padding="10,6"/>
-                <TextBlock x:Name="LearningSuggestionStatus" Text="Suggestions never change totals until you review and confirm them." TextWrapping="Wrap" Foreground="{StaticResource Muted}" FontSize="11" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                <Button x:Name="ApplyLearningSuggestionsButton" Content="Apply learned suggestions" Click="ApplyLearningSuggestions_Click" Background="#FFF7E6" Foreground="#8A5B00" Padding="10,6" ToolTip="Uses previously confirmed forms to suggest subjects. Check each suggestion against the source page."/>
+                <TextBlock x:Name="LearningSuggestionStatus" Text="Learned matches can appear in provisional totals. Check each against the source before confirming." TextWrapping="Wrap" Foreground="{StaticResource Muted}" FontSize="11" VerticalAlignment="Center" Margin="10,0,0,0"/>
               </StackPanel>
               <TextBlock Text="Applicant decision" FontWeight="SemiBold" Foreground="{StaticResource Ink}"/>
               <ComboBox x:Name="DecisionBox" Height="38" Margin="0,5,0,8"/>
@@ -56,6 +65,7 @@
       <Button Content="Cancel" Click="Cancel_Click" Background="Transparent" Foreground="{StaticResource Muted}"/>
       <Button DockPanel.Dock="Right" Content="Confirm and mark verified" Click="Confirm_Click" Background="{StaticResource Blue}" Foreground="White" Padding="20,10"/>
       <Button DockPanel.Dock="Right" Content="Review next document" Click="ReviewNext_Click" Background="#EAF0FF" Foreground="{StaticResource Blue}" Padding="16,10" Margin="0,0,8,0" ToolTip="Save this verification and open the next form needing review"/>
+      <Button DockPanel.Dock="Right" Content="Save &amp; review previous" Click="ReviewPrevious_Click" Background="Transparent" Foreground="{StaticResource Blue}" Padding="14,10" Margin="0,0,8,0" ToolTip="Save this form and return to the previous form in the review list"/>
     </DockPanel>
   </Grid>
 </Window>

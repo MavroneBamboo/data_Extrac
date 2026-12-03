@@ -5,25 +5,27 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
-    <UseAppHost>true</UseAppHost>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>Assets\AcceptanceFormExtractor.ico</ApplicationIcon>
+    <ApplicationIcon>Assets\DataExtractor.ico</ApplicationIcon>
     <AssemblyName>AcceptanceFormExtractor</AssemblyName>
     <RootNamespace>AcceptanceFormExtractor</RootNamespace>
-    <Version>2.2.29</Version>
-    <AssemblyVersion>2.2.29.0</AssemblyVersion>
-    <FileVersion>2.2.29.0</FileVersion>
-    <InformationalVersion>2.2.29-progress-feedback</InformationalVersion>
+    <Version>2.2.30</Version>
+    <AssemblyVersion>2.2.30.0</AssemblyVersion>
+    <FileVersion>2.2.30.0</FileVersion>
+    <InformationalVersion>2.2.30</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>Acceptance Form Extractor</Product>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="DocumentFormat.OpenXml" Version="3.1.1" />
     <PackageReference Include="PdfPig" Version="0.1.9" />
   </ItemGroup>
   <ItemGroup>
+    <Resource Include="Assets/DataExtractor.ico" />
+    <Resource Include="Assets/DataExtractor.png" />
     <Compile Remove="tools/**/*.cs" />
     <Compile Remove="tests/**/*.cs" />
     <None Include="tools/subject_ocr/worker.py" Link="subject-ocr/worker.py" CopyToPublishDirectory="PreserveNewest" />
-    <Resource Include="Assets\AcceptanceFormExtractor.ico" />
   </ItemGroup>
   <Target Name="PackageOfflineSubjectOcr" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'win-x64'">
     <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\tools\subject_ocr\package.ps1&quot; -PublishDirectory &quot;$(PublishDir).&quot;" />

@@ -14,20 +14,26 @@ public partial class ReviewWindow : Window
     private readonly string _beforeDecision;
     private readonly ComboBox[] _subjectRows;
     private readonly ComboBox[] _subjectStates;
+    private readonly BitmapSource? _focusedPreview;
+    private readonly BitmapSource? _fullPagePreview;
+    private readonly string? _focusField;
     public string[] ReviewedSlots { get; private set; } = new string[6];
     public string[] ReviewedSlotStates { get; private set; } = new string[6];
     public bool ReviewNextRequested { get; private set; }
+    public bool ReviewPreviousRequested { get; private set; }
     public string OriginalSubjects => _beforeSubjects;
     public string OriginalDecision => _beforeDecision;
     public string OriginalCourseOffered { get; }
 
-    public ReviewWindow(StudentRecord record, string? previewPath)
+    public ReviewWindow(StudentRecord record, string? focusedPreviewPath, string? fullPagePreviewPath,
+        string? focusSubject = null, bool focusUnrecognized = false, string? queueLabel = null, string? focusField = null)
     {
         InitializeComponent();
         _record = record;
         _beforeSubjects = record.SubjectChoices;
         _beforeDecision = record.AcceptanceDecision;
         OriginalCourseOffered = record.CourseOffered;
+        _focusField = focusField;
         SourceLabel.Text = $"{record.SourceFile} · page {record.PageLabel}";
         CourseOfferedBox.ItemsSource = new[] { "G1", "G2", "G3", "A LEVEL", "Unclear" };
         var course = record.CourseOffered.Trim().ToUpperInvariant();
@@ -49,18 +55,114 @@ public partial class ReviewWindow : Window
         }
         RefreshSubjectCatalog(slots.Select(slot => slot.Text).ToArray());
 
-        if (!string.IsNullOrWhiteSpace(previewPath) && File.Exists(previewPath))
+        if (record.LearnedSubjectSlots is { Length: > 0 })
         {
-            var image = new BitmapImage();
-            image.BeginInit();
-            image.CacheOption = BitmapCacheOption.OnLoad;
-            image.UriSource = new Uri(previewPath);
-            image.EndInit();
-            image.Freeze();
-            SourcePreview.Source = image;
-            PreviewUnavailable.Visibility = Visibility.Collapsed;
+            var rowList = string.Join(", ", record.LearnedSubjectSlots.Order());
+            LearningSuggestionStatus.Text = $"Learning model suggested row(s) {rowList}. Check each against the source before confirming.";
+            LearningSuggestionStatus.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(138, 91, 0));
         }
+
+        if (!string.IsNullOrWhiteSpace(queueLabel))
+        {
+            ReviewQueueText.Text = focusSubject == "__DUPLICATE__"
+                ? $"{queueLabel}. This form repeats a subject. Check the highlighted rows against the source image and correct the duplicate."
+                : $"{queueLabel}. Check the highlighted field against the source image on the left.";
+            ReviewQueueBanner.Visibility = Visibility.Visible;
+        }
+
+        if (!string.IsNullOrWhiteSpace(focusField))
+        {
+            SourcePreviewHeading.Text = focusField switch
+            {
+                "subject" => "Subject choices area from source form",
+                "course" => "Course offered area from source form",
+                "decision" => "Applicant decision area from source form",
+                _ => "Source form area"
+            };
+            var focusBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 247, 230));
+            var focusBorder = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(40, 86, 216));
+            if (focusField == "course")
+            {
+                CourseOfferedBox.Background = focusBrush;
+                CourseOfferedBox.BorderBrush = focusBorder;
+                CourseOfferedBox.BorderThickness = new Thickness(2);
+            }
+            else if (focusField == "decision")
+            {
+                DecisionBox.Background = focusBrush;
+                DecisionBox.BorderBrush = focusBorder;
+                DecisionBox.BorderThickness = new Thickness(2);
+            }
+            else if (focusField == "subject")
+            {
+                var level = CourseOfferedBox.SelectedItem as string;
+                var duplicateSlots = focusSubject == "__DUPLICATE__"
+                    ? SubjectNormalizer.GetDuplicateSubjectSlots(record.SubjectChoices, level, record.GuideVersion).ToHashSet()
+                    : new HashSet<int>();
+                for (var index = 0; index < slots.Length; index++)
+                {
+                    if (string.IsNullOrWhiteSpace(slots[index].Text)) continue;
+                    var normalized = SubjectNormalizer.Normalize(slots[index].Text, level, index + 1, record.GuideVersion);
+                    var matches = focusUnrecognized
+                        ? normalized is null
+                        : focusSubject == "__DUPLICATE__"
+                            ? duplicateSlots.Contains(index + 1)
+                        : string.Equals(normalized, focusSubject, StringComparison.OrdinalIgnoreCase);
+                    if (!matches) continue;
+                    _subjectRows[index].Background = focusBrush;
+                    _subjectRows[index].BorderBrush = focusBorder;
+                    _subjectRows[index].BorderThickness = new Thickness(2);
+                    _subjectStates[index].BorderBrush = focusBorder;
+                    _subjectStates[index].BorderThickness = new Thickness(2);
+                }
+            }
+        }
+
+        _focusedPreview = LoadPreview(focusedPreviewPath);
+        _fullPagePreview = LoadPreview(fullPagePreviewPath);
+        if (_focusedPreview is not null && _fullPagePreview is not null && !string.IsNullOrWhiteSpace(focusField))
+        {
+            SourcePreviewModeButtons.Visibility = Visibility.Visible;
+            FocusedViewButton.Visibility = Visibility.Visible;
+            FullPageViewButton.Visibility = Visibility.Visible;
+        }
+
+        SourcePreview.Source = _focusedPreview ?? _fullPagePreview;
+        if (SourcePreview.Source is not null)
+            PreviewUnavailable.Visibility = Visibility.Collapsed;
     }
+
+    private static BitmapImage? LoadPreview(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        var image = new BitmapImage();
+        image.BeginInit();
+        image.CacheOption = BitmapCacheOption.OnLoad;
+        image.UriSource = new Uri(path);
+        image.EndInit();
+        image.Freeze();
+        return image;
+    }
+
+    private void PreviewView_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string mode }) return;
+        var showFullPage = mode == "Full";
+        SourcePreview.Source = showFullPage ? _fullPagePreview : _focusedPreview;
+        SourcePreviewHeading.Text = showFullPage ? "Full source page — scroll to view the rest of the form" : FocusHeading(_focusField);
+        FullPageViewButton.Background = showFullPage ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(234, 240, 255)) : System.Windows.Media.Brushes.Transparent;
+        FocusedViewButton.Background = showFullPage ? System.Windows.Media.Brushes.Transparent : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(234, 240, 255));
+        SourceScrollViewer.ScrollToTop();
+        SourceScrollViewer.ScrollToLeftEnd();
+    }
+
+    private static string FocusHeading(string? focusField) => focusField switch
+    {
+        "subject" => "Subject choices area from source form",
+        "course" => "Course offered area from source form",
+        "decision" => "Applicant decision area from source form",
+        _ => "Source form area"
+    };
 
     private void CourseOfferedBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => RefreshSubjectCatalog();
 
@@ -114,7 +216,10 @@ public partial class ReviewWindow : Window
     private void ReviewNext_Click(object sender, RoutedEventArgs e)
         => ConfirmReview(reviewNext: true);
 
-    private void ConfirmReview(bool reviewNext)
+    private void ReviewPrevious_Click(object sender, RoutedEventArgs e)
+        => ConfirmReview(reviewPrevious: true);
+
+    private void ConfirmReview(bool reviewNext = false, bool reviewPrevious = false)
     {
         if (ComparedCheckBox.IsChecked != true)
         {
@@ -128,8 +233,15 @@ public partial class ReviewWindow : Window
                 "Complete the review", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
+        if (course == "Unclear")
+        {
+            MessageBox.Show(this,
+                "The course offer is still unclear, so this form cannot be marked verified. Choose G1, G2, G3, or A LEVEL when you can read the source; otherwise cancel and leave it in Needs review.",
+                "Course offer needs review", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
 
-        _record.CourseOffered = course == "Unclear" ? "" : course;
+        _record.CourseOffered = course;
         var values = new List<string>();
         for (var i = 0; i < 6; i++)
         {
@@ -146,10 +258,21 @@ public partial class ReviewWindow : Window
             else if (text.Length > 0) values.Add($"{i + 1}: {text}");
             ReviewedSlots[i] = state == "Confirmed blank" ? "" : state == "Unreadable" ? "[UNREADABLE]" : text;
         }
-        _record.SubjectChoices = string.Join("; ", values);
+        var candidateSubjects = string.Join("; ", values);
+        var duplicateSlots = SubjectNormalizer.GetDuplicateSubjectSlots(candidateSubjects, course, _record.GuideVersion);
+        if (duplicateSlots.Count > 0)
+        {
+            MessageBox.Show(this,
+                $"The same subject is selected more than once in rows {string.Join(", ", duplicateSlots)}. Each subject should appear once. Correct the repeated selection before confirming.",
+                "Repeated subject selection", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        _record.SubjectChoices = candidateSubjects;
         _record.AcceptanceDecision = decision;
+        _record.LearnedSubjectSlots = [];
         _record.ReviewStatus = "Verified";
         ReviewNextRequested = reviewNext;
+        ReviewPreviousRequested = reviewPrevious;
         DialogResult = true;
     }
 
@@ -183,7 +306,7 @@ public partial class ReviewWindow : Window
         }
         catch
         {
-            MessageBox.Show(this, "The source document could not be opened. Check that it is still available at its original location.",
+            MessageBox.Show(this, "The source document could not be opened. Check that it is still available at the selected location.",
                 "Source unavailable", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }

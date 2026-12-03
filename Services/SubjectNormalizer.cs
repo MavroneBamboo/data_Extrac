@@ -1,16 +1,18 @@
 using System.Text.RegularExpressions;
 using System.Text.Json;
+using AcceptanceFormExtractor.Models;
 
 namespace AcceptanceFormExtractor.Services;
 
 public static class SubjectNormalizer
 {
     private static IReadOnlyDictionary<string, string> _activeAliases = LoadActiveAliases();
+    private static SubjectMappingModel? _reviewSuggestionModel = LoadReviewSuggestionModel();
     private static readonly string[] G2Subjects = [
-        "English", "Mathematics", "Science", "Principles of Accounts", "Humanities", "Additional Mathematics", "Computing",
+        "English", "Mathematics", "Science", "Principles of Accounts", "Humanities", "Additional Mathematics", "Computing", "Economics", "Business Studies",
         "Mother Tongue - Chinese", "Mother Tongue - Malay", "Mother Tongue - Tamil"];
     private static readonly string[] G3Subjects = [
-        "English", "Mathematics", "Principles of Accounts", "Business Studies", "Economics", "Humanities", "Additional Mathematics", "Computing",
+        "English", "Mathematics", "Principles of Accounts", "Science", "Business Studies", "Economics", "Humanities", "Additional Mathematics", "Computing",
         "Mother Tongue - Chinese", "Mother Tongue - Malay", "Mother Tongue - Tamil"];
     private static readonly string[] ALevelSubjects = [
         "General Paper", "Principles of Accounts", "Accounting", "Management of Business", "Mathematics", "Economics",
@@ -18,7 +20,11 @@ public static class SubjectNormalizer
         "H1 Economics", "H1 Mathematics", "H1 Physics",
         "Mother Tongue - Chinese", "Mother Tongue - Malay", "Mother Tongue - Tamil"];
 
-    public static void ReloadLearnedAliases() => _activeAliases = LoadActiveAliases();
+    public static void ReloadLearnedAliases()
+    {
+        Volatile.Write(ref _activeAliases, LoadActiveAliases());
+        Volatile.Write(ref _reviewSuggestionModel, LoadReviewSuggestionModel());
+    }
 
     public static string GetActiveRuleVersion(string? learningDirectory = null)
     {
@@ -48,6 +54,28 @@ public static class SubjectNormalizer
         };
     }
 
+    public static IReadOnlyList<int> GetDuplicateSubjectSlots(string? subjectChoices, string? offeredLevel, string? guideVersion)
+    {
+        var slots = new List<(int Slot, string Subject)>();
+        var fallbackSlot = 0;
+        foreach (var part in (subjectChoices ?? "").Split([';', '\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            var match = Regex.Match(part, @"^\s*([1-6])\s*[:.)-]?\s*(.*)$");
+            var slot = match.Success && int.TryParse(match.Groups[1].Value, out var parsed) ? parsed : Math.Min(++fallbackSlot, 6);
+            fallbackSlot = Math.Max(fallbackSlot, slot);
+            var text = match.Success ? match.Groups[2].Value.Trim() : part.Trim();
+            if (text.Length <= 1 || text.Equals("[BLANK]", StringComparison.OrdinalIgnoreCase) ||
+                text.Equals("[UNREADABLE]", StringComparison.OrdinalIgnoreCase)) continue;
+            var canonical = Normalize(text, offeredLevel, slot, guideVersion);
+            if (canonical is not null) slots.Add((slot, canonical));
+        }
+
+        return slots.GroupBy(item => item.Subject, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1)
+            .SelectMany(group => group.Select(item => item.Slot))
+            .Distinct().Order().ToArray();
+    }
+
     public static string? Normalize(string? value, string? offeredLevel, int slot, string? guideVersion = null)
     {
         var text = Regex.Replace(value ?? "", @"^\s*[1-6]\s*[:.)-]?\s*", "").Trim();
@@ -55,17 +83,75 @@ public static class SubjectNormalizer
         return Normalize(text, offeredLevel);
     }
 
-    /// <summary>Returns a promoted rule as a reviewer-visible suggestion; it never changes report normalization.</summary>
+    /// <summary>Returns a learned reviewer suggestion; it never changes OCR results or report normalization.</summary>
     public static bool TryGetLearnedSuggestion(string? value, string? offeredLevel, int slot, string? guideVersion, out string suggestion)
     {
         suggestion = "";
         var text = Regex.Replace(value ?? "", @"^\s*[1-6]\s*[:.)-]?\s*", "").Trim();
         var guide = (guideVersion ?? "unresolved").Trim().ToUpperInvariant();
-        if (text.Length == 0 || guide == "UNRESOLVED" || slot is < 1 or > 6) return false;
-        var key = $"{guide}|{Regex.Replace(offeredLevel ?? "", @"\s+", " ").Trim().ToUpperInvariant()}|{slot}|{Compact(text)}";
-        if (!Volatile.Read(ref _activeAliases).TryGetValue(key, out var learned)) return false;
-        suggestion = Normalize(learned, offeredLevel) ?? "";
+        if (text.Length == 0 || slot is < 1 or > 6) return false;
+        if (guide != "UNRESOLVED")
+        {
+            var key = $"{guide}|{Regex.Replace(offeredLevel ?? "", @"\s+", " ").Trim().ToUpperInvariant()}|{slot}|{Compact(text)}";
+            if (Volatile.Read(ref _activeAliases).TryGetValue(key, out var learned))
+            {
+                suggestion = Normalize(learned, offeredLevel) ?? "";
+                if (suggestion.Length > 0) return true;
+            }
+        }
+
+        var model = Volatile.Read(ref _reviewSuggestionModel);
+        if (model?.TrySuggest(text, offeredLevel, slot, guide, out var prediction) != true) return false;
+        suggestion = prediction.Label;
         return suggestion.Length > 0;
+    }
+
+    /// <summary>Applies only strong learned subject matches to non-empty OCR rows; it never fills blanks.</summary>
+    public static int ApplyAutomaticSuggestions(StudentRecord record)
+    {
+        var slots = new Dictionary<int, string>();
+        var unnumbered = new List<string>();
+        foreach (var part in (record.SubjectChoices ?? "").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            var match = Regex.Match(part, @"^\s*([1-6])\s*[:.)-]?\s*(.*)$");
+            if (!match.Success || !int.TryParse(match.Groups[1].Value, out var slot))
+            {
+                unnumbered.Add(part);
+                continue;
+            }
+            slots[slot] = match.Groups[2].Value.Trim();
+        }
+
+        var learnedSlots = new List<int>();
+        foreach (var (slot, observed) in slots.ToArray())
+        {
+            if (observed.Length < 2 || observed.Equals("[BLANK]", StringComparison.OrdinalIgnoreCase) ||
+                observed.Equals("[UNREADABLE]", StringComparison.OrdinalIgnoreCase)) continue;
+
+            var guide = (record.GuideVersion ?? "unresolved").Trim().ToUpperInvariant();
+            var key = $"{guide}|{Regex.Replace(record.CourseOffered ?? "", @"\s+", " ").Trim().ToUpperInvariant()}|{slot}|{Compact(observed)}";
+            string? suggestion = null;
+            if (guide != "UNRESOLVED" && Volatile.Read(ref _activeAliases).TryGetValue(key, out var learnedAlias))
+                suggestion = Normalize(learnedAlias, record.CourseOffered);
+
+            if (suggestion is null)
+            {
+                var prediction = Volatile.Read(ref _reviewSuggestionModel)?.Predict(observed, record.CourseOffered, slot, record.GuideVersion);
+                // Use a higher bar for automatic extraction than for an optional review suggestion.
+                if (prediction is { Confidence: >= 0.85, Margin: >= 0.25 })
+                    suggestion = Normalize(prediction.Label, record.CourseOffered);
+            }
+
+            if (suggestion is null || string.Equals(suggestion, observed, StringComparison.OrdinalIgnoreCase)) continue;
+            slots[slot] = suggestion;
+            learnedSlots.Add(slot);
+        }
+
+        if (learnedSlots.Count == 0) return 0;
+        record.SubjectChoices = string.Join("; ", slots.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}: {pair.Value}").Concat(unnumbered));
+        record.LearnedSubjectSlots = learnedSlots.Order().ToArray();
+        record.ReviewStatus = ReviewStatusEvaluator.Evaluate(record);
+        return learnedSlots.Count;
     }
 
     private static IReadOnlyDictionary<string, string> LoadActiveAliases()
@@ -78,6 +164,21 @@ public static class SubjectNormalizer
             return rules is { Active: true } ? rules.Aliases.ToDictionary(item => item.ContextKey, item => item.CanonicalSubject, StringComparer.OrdinalIgnoreCase) : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         }
         catch { return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); }
+    }
+
+    private static SubjectMappingModel? LoadReviewSuggestionModel()
+    {
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "AcceptanceFormExtractor", "learning", "subject-mapping-active.json");
+            if (!File.Exists(path)) return null;
+            var model = JsonSerializer.Deserialize<SubjectMappingModel>(File.ReadAllText(path));
+            return model is { TrainingExamples: >= SubjectMappingModel.MinimumTrainingExamples, VocabularySize: > 0 }
+                ? model
+                : null;
+        }
+        catch { return null; }
     }
 
     private static string Compact(string value) => Regex.Replace(value.Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant(), @"[^\p{L}\p{N}]", "");
@@ -206,7 +307,7 @@ public static class SubjectNormalizer
         if (level == "G2")
             return canonical is "English" or "Mathematics" or "Science" or "Principles of Accounts" ? "Core" : "Elective";
         if (level == "G3")
-            return canonical is "English" or "Mathematics" or "Principles of Accounts" or "Business Studies" ? "Core" : "Elective";
+            return canonical is "English" or "Mathematics" or "Principles of Accounts" or "Science" or "Business Studies" ? "Core" : "Elective";
         if (level == "A LEVEL")
             return canonical.StartsWith("Mother Tongue -", StringComparison.OrdinalIgnoreCase) ? "Elective" : "Core";
         return "Unclassified";

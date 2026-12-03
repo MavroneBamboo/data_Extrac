@@ -1,37 +1,39 @@
-<Window x:Class="AcceptanceFormExtractor.MainWindow"
+﻿<Window x:Class="AcceptanceFormExtractor.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Acceptance Form Extractor" Icon="Assets/AcceptanceFormExtractor.ico" Width="1440" Height="900" MinWidth="1100" MinHeight="720"
-        WindowStartupLocation="CenterScreen" Background="{StaticResource Canvas}" FontFamily="Segoe UI">
+        Title="Acceptance Form Extractor" Width="1440" Height="900" MinWidth="780" MinHeight="560"
+        Icon="pack://application:,,,/Assets/DataExtractor.ico" WindowStartupLocation="CenterScreen" Background="{StaticResource Canvas}" FontFamily="Segoe UI">
   <Grid Margin="22">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <DockPanel Grid.Row="0" Margin="0,0,0,18">
-      <Border Width="48" Height="48" CornerRadius="14" Background="#E4ECFF" DockPanel.Dock="Left" Margin="0,0,14,0"><TextBlock Text="AF" Foreground="{StaticResource Blue}" FontSize="19" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+      <Image Width="48" Height="48" Source="pack://application:,,,/Assets/DataExtractor.png"  Margin="0,0,14,0" Stretch="Uniform"/>
       <StackPanel VerticalAlignment="Center"><TextBlock Text="Acceptance Form Extractor" Foreground="{StaticResource Ink}" FontSize="23" FontWeight="Bold"/><TextBlock Text="AY2027 GCE · PDF scans and completed Word forms" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,3,0,0"/></StackPanel>
-      <Border DockPanel.Dock="Right" Background="#E8F6EF" CornerRadius="12" Padding="12,7" VerticalAlignment="Center"><TextBlock Text="v2.2.29 · OFFLINE · PRIVATE" Foreground="#18754D" FontSize="11" FontWeight="Bold"/></Border>
+      <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" HorizontalAlignment="Right">
+        <Border Background="#EAF0FF" CornerRadius="10" Padding="12,6" HorizontalAlignment="Right"><TextBlock x:Name="VersionText" Text="v2.2.2" Foreground="{StaticResource Blue}" FontSize="12" FontWeight="Bold"/></Border>
+        <TextBlock Text="OFFLINE Â· PRIVATE" Foreground="#18754D" FontSize="10" FontWeight="Bold" HorizontalAlignment="Right" Margin="0,5,2,0"/>
+      </StackPanel>
     </DockPanel>
 
     <Border Grid.Row="1" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="16" Padding="16" Margin="0,0,0,16">
       <Grid>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <Grid Grid.Row="0"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <Button x:Name="ChooseFilesButton" Content="Add files" Click="ChooseFiles_Click" Background="#EAF0FF" Foreground="{StaticResource Blue}" Margin="0,0,9,0"/>
-          <Button x:Name="ChooseFolderButton" Grid.Column="1" Content="Add folder" Click="ChooseFolder_Click" Background="#EAF0FF" Foreground="{StaticResource Blue}" Margin="0,0,16,0"/>
-          <TextBlock Grid.Column="2" Text="Pages per form" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-          <ComboBox x:Name="PagesPerFormBox" Grid.Column="3" Width="155" SelectedIndex="0" Height="38" VerticalContentAlignment="Center">
-            <ComboBoxItem Content="Auto detect" Tag="0"/><ComboBoxItem Content="1 page" Tag="1"/><ComboBoxItem Content="2 pages" Tag="2"/><ComboBoxItem Content="3 pages" Tag="3"/><ComboBoxItem Content="4 pages" Tag="4"/>
-          </ComboBox>
-          <TextBlock x:Name="InputSummary" Grid.Column="4" Text="No files selected" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="16,0" TextTrimming="CharacterEllipsis"/>
-          <Button x:Name="ProcessButton" Grid.Column="5" Content="Extract forms" Click="Process_Click" Background="{StaticResource Blue}" Foreground="White" Padding="22,10"/>
-        </Grid>
-        <Grid Grid.Row="1" Margin="2,12,2,0">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <StackPanel Grid.Column="0" VerticalAlignment="Center">
-            <TextBlock x:Name="ProgressLabel" Text="Ready to extract" Foreground="{StaticResource Muted}" FontSize="11"/>
-            <ProgressBar x:Name="ExtractionProgressBar" Minimum="0" Maximum="100" Value="0" Height="7" Margin="0,5,0,0" Background="#E8EDF5" Foreground="{StaticResource Blue}"/>
-          </StackPanel>
-          <TextBlock x:Name="ProgressPercentText" Grid.Column="1" Text="0%" Foreground="{StaticResource Blue}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center" Margin="12,0,0,0"/>
-        </Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Button x:Name="ChooseFilesButton" Content="Add files" Click="ChooseFiles_Click" Background="#EAF0FF" Foreground="{StaticResource Blue}" Margin="0,0,9,0"/>
+        <Button x:Name="ChooseFolderButton" Grid.Column="1" Content="Add folder" Click="ChooseFolder_Click" Background="#EAF0FF" Foreground="{StaticResource Blue}" Margin="0,0,16,0"/>
+        <TextBlock Grid.Column="2" Text="Pages per form" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+        <ComboBox x:Name="PagesPerFormBox" Grid.Column="3" Width="155" SelectedIndex="0" Height="38" VerticalContentAlignment="Center">
+          <ComboBoxItem Content="Auto detect" Tag="0"/><ComboBoxItem Content="1 page" Tag="1"/><ComboBoxItem Content="2 pages" Tag="2"/><ComboBoxItem Content="3 pages" Tag="3"/><ComboBoxItem Content="4 pages" Tag="4"/>
+        </ComboBox>
+        <TextBlock x:Name="InputSummary" Grid.Column="4" Text="No files selected" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="16,0" TextTrimming="CharacterEllipsis"/>
+        <Button x:Name="ProcessButton" Grid.Column="5" Content="Extract forms" Click="Process_Click" Background="{StaticResource Blue}" Foreground="White" Padding="22,10"/>
+        <StackPanel x:Name="ExtractionProgressPanel" Grid.Row="1" Grid.ColumnSpan="6" Visibility="Collapsed" Margin="0,14,0,0">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="ExtractionProgressText" Text="Preparing extraction..." Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center"/>
+            <TextBlock x:Name="ExtractionPercentText" Grid.Column="1" Text="0%" Foreground="{StaticResource Ink}" FontWeight="Bold" FontSize="12" Margin="12,0,0,0"/>
+          </Grid>
+          <ProgressBar x:Name="ExtractionProgressBar" Minimum="0" Maximum="100" Value="0" Height="8" Margin="0,7,0,0" Foreground="{StaticResource Blue}" Background="#E6ECF5"/>
+        </StackPanel>
       </Grid>
     </Border>
 
@@ -51,22 +53,24 @@
       <Border Grid.Column="0" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="16" Padding="14">
         <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
           <Grid Margin="2,0,2,12">
-            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <StackPanel Grid.Row="0"><TextBlock Text="Extracted records" Foreground="{StaticResource Ink}" FontSize="16" FontWeight="Bold"/><TextBlock Text="Needs review: incomplete fields, unrecognized subjects, or any subject OCR row below 80%. Ready to verify still needs your confirmation." Foreground="{StaticResource Muted}" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap"/></StackPanel>
-            <WrapPanel Grid.Row="1" HorizontalAlignment="Stretch" Margin="0,8,0,0">
+            <DockPanel Grid.Row="1" LastChildFill="True" Margin="0,8,0,2">
+              <TextBlock Text="Search" Foreground="{StaticResource Ink}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <TextBlock x:Name="RecordSearchCountText" DockPanel.Dock="Right" Text="0 records" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="10,0,2,0"/>
+              <Button DockPanel.Dock="Right" Content="Clear" Click="ClearRecordSearch_Click" Background="#F1F4F8" Foreground="{StaticResource Ink}" Padding="10,6" Margin="6,0,0,0"/>
+              <TextBox x:Name="RecordSearchBox" Height="36" VerticalContentAlignment="Center" Padding="10,4" ToolTip="Search by Prison No., institution, unit, name, source file, page, or extracted fields" TextChanged="RecordSearchBox_TextChanged"/>
+            </DockPanel>
+            <WrapPanel Grid.Row="2" HorizontalAlignment="Stretch" Margin="0,4,0,0">
               <Button Content="Review next" Click="ReviewNext_Click" Background="{StaticResource Blue}" Foreground="White" Margin="0,0,8,6"/>
               <Button Content="Review selected" Click="ReviewSelected_Click" Background="#EAF0FF" Foreground="{StaticResource Blue}" Margin="0,0,8,6"/>
               <Button Content="Export CSV" Click="ExportCsv_Click" Background="#E8F6EF" Foreground="#18754D" Margin="0,0,8,6"/>
               <Button Content="Download PDF report" Click="ExportPdfReport_Click" Background="#EAF0FF" Foreground="{StaticResource Blue}" Margin="0,0,8,6"/>
               <Button Content="Learning status" Click="LearningStatus_Click" Background="#FFF7E6" Foreground="#8A5B00" Margin="0,0,8,6"/>
-              <Button Content="Undo latest label" Click="UndoLatestLearningLabel_Click" Background="#FFF0EF" Foreground="#B42318" Margin="0,0,8,6"/>
-              <Button Content="Promote candidate" Click="PromoteCandidate_Click" Background="#E8F6EF" Foreground="#18754D" Margin="0,0,8,6"/>
-              <Button Content="Rollback learning" Click="RollbackLearning_Click" Background="#FFF0EF" Foreground="#B42318" Margin="0,0,8,6"/>
-              <Button Content="Clear evidence images" Click="ClearLearningEvidence_Click" Background="#FFF0EF" Foreground="#B42318" Margin="0,0,8,6"/>
               <Button Content="Clear data" Click="ClearData_Click" Background="#FFF0EF" Foreground="#B42318" Margin="0,0,0,6"/>
             </WrapPanel>
           </Grid>
-          <DataGrid x:Name="RecordsGrid" Grid.Row="1" ItemsSource="{Binding Records}" AutoGenerateColumns="False" CanUserAddRows="False" CanUserSortColumns="True" CanUserResizeColumns="True" IsReadOnly="True" SelectionMode="Single" SelectionUnit="FullRow" GridLinesVisibility="Horizontal" HeadersVisibility="Column" BorderThickness="0" RowHeight="36" AlternatingRowBackground="#FAFBFE">
+          <DataGrid x:Name="RecordsGrid" Grid.Row="1" AutoGenerateColumns="False" CanUserAddRows="False" CanUserSortColumns="True" CanUserResizeColumns="True" IsReadOnly="True" SelectionMode="Single" SelectionUnit="FullRow" GridLinesVisibility="Horizontal" HeadersVisibility="Column" BorderThickness="0" RowHeight="36" AlternatingRowBackground="#FAFBFE">
             <DataGrid.Columns>
   <DataGridTextColumn Header="Review" SortMemberPath="ReviewStatus" Binding="{Binding ReviewStatus}" Width="100"/>
   <DataGridTextColumn Header="Course offered" SortMemberPath="CourseOffered" Binding="{Binding CourseOffered}" Width="120"/>
@@ -114,7 +118,19 @@
           <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="0,12,12,12" Padding="14">
             <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
               <StackPanel Margin="2,2,2,10"><TextBlock Text="Offers and decisions by course level" Foreground="{StaticResource Ink}" FontSize="15" FontWeight="Bold"/><TextBlock Text="The extractor reads the circled Accept or Reject option. Forms without one clear mark are flagged for review." Foreground="{StaticResource Muted}" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap"/></StackPanel>
-              <DataGrid x:Name="CoursesGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" RowHeight="34"><DataGrid.Columns><DataGridTextColumn Header="Level" Binding="{Binding Level}" Width="*"/><DataGridTextColumn Header="Offered" Binding="{Binding Offered}" Width="58"/><DataGridTextColumn Header="Accepted" Binding="{Binding Accepted}" Width="68"/><DataGridTextColumn Header="Rejected" Binding="{Binding Rejected}" Width="68"/><DataGridTextColumn Header="Needs review" Binding="{Binding Unclear}" Width="86"/><DataGridTextColumn Header="Pending" Binding="{Binding Pending}" Width="58"/></DataGrid.Columns></DataGrid>
+              <DataGrid x:Name="CoursesGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" RowHeight="34">
+                <DataGrid.Resources>
+                  <Style x:Key="CourseCountButton" TargetType="Button"><Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{StaticResource Blue}"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="2,0"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="HorizontalContentAlignment" Value="Center"/><Setter Property="Cursor" Value="Hand"/></Style>
+                </DataGrid.Resources>
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="Level" Binding="{Binding Level}" Width="*"/>
+                  <DataGridTemplateColumn Header="Offered" Width="58"><DataGridTemplateColumn.CellTemplate><DataTemplate><Button Content="{Binding Offered}" Tag="Offered" Style="{StaticResource CourseCountButton}" Click="CourseCount_Click"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                  <DataGridTemplateColumn Header="Accepted" Width="64"><DataGridTemplateColumn.CellTemplate><DataTemplate><Button Content="{Binding Accepted}" Tag="Accept" Style="{StaticResource CourseCountButton}" Click="CourseCount_Click"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                  <DataGridTemplateColumn Header="Rejected" Width="64"><DataGridTemplateColumn.CellTemplate><DataTemplate><Button Content="{Binding Rejected}" Tag="Reject" Style="{StaticResource CourseCountButton}" Click="CourseCount_Click"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                  <DataGridTemplateColumn Header="Needs review" Width="80"><DataGridTemplateColumn.CellTemplate><DataTemplate><Button Content="{Binding Unclear}" Tag="Unclear" Style="{StaticResource CourseCountButton}" Click="CourseCount_Click"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                  <DataGridTemplateColumn Header="Pending" Width="58"><DataGridTemplateColumn.CellTemplate><DataTemplate><Button Content="{Binding Pending}" Tag="Pending" Style="{StaticResource CourseCountButton}" Click="CourseCount_Click"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                </DataGrid.Columns>
+              </DataGrid>
             </Grid>
           </Border>
         </TabItem>
@@ -122,7 +138,26 @@
           <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="0,12,12,12" Padding="14">
             <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
               <StackPanel Margin="2,2,2,10"><TextBlock Text="Subject selections by offered level" Foreground="{StaticResource Ink}" FontSize="15" FontWeight="Bold"/><TextBlock Text="Extracted selections, including forms awaiting review." Foreground="{StaticResource Muted}" FontSize="11" Margin="0,3,0,0"/></StackPanel>
-              <DataGrid x:Name="SubjectsGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" RowHeight="31"><DataGrid.Columns><DataGridTextColumn Header="Subject" Binding="{Binding Subject}" Width="*"/><DataGridTextColumn Header="Type" Binding="{Binding Category}" Width="85"/><DataGridTextColumn Header="G2" Binding="{Binding G2}" Width="48"/><DataGridTextColumn Header="G3" Binding="{Binding G3}" Width="48"/><DataGridTextColumn Header="A Level" Binding="{Binding ALevel}" Width="65"/></DataGrid.Columns></DataGrid>
+              <DataGrid x:Name="SubjectsGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0" RowHeight="31">
+                <DataGrid.Resources>
+                  <Style x:Key="SubjectCountButton" TargetType="Button">
+                    <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{StaticResource Blue}"/>
+                    <Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="2,0"/><Setter Property="FontWeight" Value="SemiBold"/>
+                    <Setter Property="HorizontalContentAlignment" Value="Center"/><Setter Property="Cursor" Value="Hand"/>
+                    <Style.Triggers><DataTrigger Binding="{Binding CanOpenReview}" Value="False"><Setter Property="IsEnabled" Value="False"/><Setter Property="Foreground" Value="{StaticResource Muted}"/></DataTrigger></Style.Triggers>
+                  </Style>
+                </DataGrid.Resources>
+                <DataGrid.RowStyle><Style TargetType="DataGridRow"><Style.Triggers><DataTrigger Binding="{Binding IsTotal}" Value="True"><Setter Property="Background" Value="#EAF0FF"/><Setter Property="FontWeight" Value="Bold"/></DataTrigger><DataTrigger Binding="{Binding IsDuplicateWarning}" Value="True"><Setter Property="Background" Value="#FFF0EF"/><Setter Property="Foreground" Value="#B42318"/><Setter Property="FontWeight" Value="Bold"/></DataTrigger></Style.Triggers></Style></DataGrid.RowStyle>
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="Subject" Binding="{Binding Subject}" Width="*"/>
+                  <DataGridTextColumn Header="Type" Binding="{Binding Category}" Width="78"/>
+                  <DataGridTemplateColumn Header="G2" Width="48"><DataGridTemplateColumn.CellTemplate><DataTemplate><Button Content="{Binding G2}" Tag="G2" Style="{StaticResource SubjectCountButton}" Click="SubjectCount_Click"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                  <DataGridTemplateColumn Header="G3" Width="48"><DataGridTemplateColumn.CellTemplate><DataTemplate><Button Content="{Binding G3}" Tag="G3" Style="{StaticResource SubjectCountButton}" Click="SubjectCount_Click"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                  <DataGridTemplateColumn Header="A Level" Width="62"><DataGridTemplateColumn.CellTemplate><DataTemplate><Button Content="{Binding ALevel}" Tag="A LEVEL" Style="{StaticResource SubjectCountButton}" Click="SubjectCount_Click"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                  <DataGridTemplateColumn Header="Unclear" Width="58"><DataGridTemplateColumn.CellTemplate><DataTemplate><Button Content="{Binding Unclear}" Tag="Unclear" Style="{StaticResource SubjectCountButton}" Click="SubjectCount_Click"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                  <DataGridTextColumn Header="Total" Binding="{Binding Total}" Width="55"/>
+                </DataGrid.Columns>
+              </DataGrid>
               <TextBlock x:Name="SubjectReviewText" Grid.Row="2" Text="OCR text is normalized; review pending forms before relying on subject totals." TextWrapping="Wrap" Foreground="{StaticResource Muted}" FontSize="10" Margin="3,8,3,0"/>
             </Grid>
           </Border>

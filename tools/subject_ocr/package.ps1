@@ -31,7 +31,7 @@ foreach ($required in @(
     (Join-Path $SitePackages 'paddle'),
     (Join-Path $ModelDirectory 'inference.json'),
     (Join-Path $ModelDirectory 'inference.pdiparams'),
-    (Join-Path $PSScriptRoot 'worker.py')
+    (Join-Path $scriptRoot 'worker.py')
 )) {
     if (-not (Test-Path -LiteralPath $required)) {
         throw "Required OCR package input is missing: $required"
@@ -44,7 +44,7 @@ $null = & robocopy $SitePackages $siteTarget /E /COPY:DAT /R:2 /W:1 /NFL /NDL /N
 if ($LASTEXITCODE -ge 8) { throw "Copying the OCR Python packages failed (robocopy exit $LASTEXITCODE)." }
 $null = & robocopy $ModelDirectory $modelTarget /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NP
 if ($LASTEXITCODE -ge 8) { throw "Copying the OCR model failed (robocopy exit $LASTEXITCODE)." }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'worker.py') -Destination (Join-Path $runtime 'worker.py') -Force
+Copy-Item -LiteralPath (Join-Path $scriptRoot 'worker.py') -Destination (Join-Path $runtime 'worker.py') -Force
 
 @'
 Subject OCR runs locally using PaddleOCR PP-OCRv5 English recognition.
