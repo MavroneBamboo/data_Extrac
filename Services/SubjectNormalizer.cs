@@ -43,12 +43,13 @@ public static class SubjectNormalizer
     /// <summary>Canonical selections transcribed from the typed subject catalog on guide page 2.</summary>
     public static IReadOnlyList<string> GetKnownSubjects(string? offeredLevel)
     {
-        var level = Regex.Replace(offeredLevel ?? "", @"\s+", " ").Trim().ToUpperInvariant();
+        var level = CourseOfferNormalizer.Code(offeredLevel);
         return level switch
         {
             "G2" => G2Subjects,
             "G3" => G3Subjects,
             "A LEVEL" => ALevelSubjects,
+            "WPLN" => G2Subjects.Concat(G3Subjects).Concat(ALevelSubjects).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             // An unknown or unresolved course must not hide possible catalog choices from the reviewer.
             _ => G2Subjects.Concat(G3Subjects).Concat(ALevelSubjects).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
         };
@@ -291,10 +292,10 @@ public static class SubjectNormalizer
     {
         var normalized = Normalize(value);
         if (normalized is null) return null;
-        var level = Regex.Replace(offeredLevel ?? "", @"\s+", " ").Trim().ToUpperInvariant();
+        var level = CourseOfferNormalizer.Code(offeredLevel);
         var allowed = level switch
         {
-            "G2" or "G3" or "A LEVEL" => GetKnownSubjects(level),
+            "G2" or "G3" or "A LEVEL" or "WPLN" => GetKnownSubjects(level),
             _ => null
         };
         return allowed is null || allowed.Contains(normalized, StringComparer.OrdinalIgnoreCase) ? normalized : null;
@@ -302,8 +303,9 @@ public static class SubjectNormalizer
 
     public static string Category(string? subject, string? offeredLevel)
     {
-        var level = Regex.Replace(offeredLevel ?? "", @"\s+", " ").Trim().ToUpperInvariant();
+        var level = CourseOfferNormalizer.Code(offeredLevel);
         var canonical = subject ?? "";
+        if (level == "WPLN") return "Course subject";
         if (level == "G2")
             return canonical is "English" or "Mathematics" or "Science" or "Principles of Accounts" ? "Core" : "Elective";
         if (level == "G3")

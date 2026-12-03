@@ -96,7 +96,7 @@ public sealed class CorrectionLearningStore
         }
         if (afterDecision is "Accept" or "Reject" or "Unclear")
             changes.Add(Create(record, sourceDocumentHash, "decision", 0, beforeDecision, afterDecision, "ConfirmedDecision"));
-        if ((afterCourse is "G1" or "G2" or "G3" or "A LEVEL") &&
+        if (CourseOfferNormalizer.IsSupported(afterCourse) &&
             !string.Equals(beforeCourse, afterCourse, StringComparison.OrdinalIgnoreCase))
             changes.Add(Create(record, sourceDocumentHash, "course", 0, beforeCourse, afterCourse, "ConfirmedCourse"));
 
@@ -185,7 +185,7 @@ public sealed class CorrectionLearningStore
                     record.AcceptanceDecision = example.CorrectedValue;
                     applied++;
                 }
-                else if (example.Kind == "course" && (example.CorrectedValue is "G1" or "G2" or "G3" or "A LEVEL"))
+                else if (example.Kind == "course" && CourseOfferNormalizer.IsSupported(example.CorrectedValue))
                 {
                     record.CourseOffered = example.CorrectedValue;
                     applied++;

@@ -35,8 +35,8 @@ public partial class ReviewWindow : Window
         OriginalCourseOffered = record.CourseOffered;
         _focusField = focusField;
         SourceLabel.Text = $"{record.SourceFile} · page {record.PageLabel}";
-        CourseOfferedBox.ItemsSource = new[] { "G1", "G2", "G3", "A LEVEL", "Unclear" };
-        var course = record.CourseOffered.Trim().ToUpperInvariant();
+        CourseOfferedBox.ItemsSource = new[] { "G1", "G2", "G3", "A LEVEL", CourseOfferNormalizer.WplnLabel, "Unclear" };
+        var course = CourseOfferNormalizer.Normalize(record.CourseOffered);
         CourseOfferedBox.SelectedItem = CourseOfferedBox.Items.Cast<string>()
             .FirstOrDefault(item => item.Equals(course, StringComparison.OrdinalIgnoreCase)) ?? "Unclear";
 
@@ -236,7 +236,7 @@ public partial class ReviewWindow : Window
         if (course == "Unclear")
         {
             MessageBox.Show(this,
-                "The course offer is still unclear, so this form cannot be marked verified. Choose G1, G2, G3, or A LEVEL when you can read the source; otherwise cancel and leave it in Needs review.",
+                "The course offer is still unclear, so this form cannot be marked verified. Choose G1, G2, G3, A LEVEL, or Work Place Literacy and Numeracy (WPLN) when you can read the source; otherwise cancel and leave it in Needs review.",
                 "Course offer needs review", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }

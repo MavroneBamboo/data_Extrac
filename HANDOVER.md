@@ -68,3 +68,7 @@ Validation update, 13 November: all 15 Phase 4A xUnit tests and 6 Python OCR dec
 ## 3 December 2026 — restore cumulative 2.2.27 behavior
 
 The first C: rebuild came from an incomplete source snapshot. Restored the E: project source at 2.2.27 as the feature baseline, retained the prison-number and JSON export diagnostics, restored the offline OCR publish target, and advanced the release version to 2.2.30. Restored behaviors include progress percentage and stage, version/logo, search, clickable dashboard review queues, subject totals and duplicate warnings, monitor-aware sizing, previous/next review navigation with a scrollable full-page source, printed-cell identity OCR, expanded subject normalization and learned suggestions, and the plain-language learning status window. The Undo, Promote, Rollback and Clear Evidence controls remain absent as previously requested. See CHANGELOG.md for the release history.
+
+## 3 December 2026 — WPLN offered course
+
+Added Work Place Literacy and Numeracy (WPLN) as a distinct Course Offered by Prison School value in v2.2.31. It is recognized from its acronym or printed name, selectable during verification, eligible for verified status, and counted separately in the course dashboard, subject-by-course table, and PDF report. Unknown offers remain in Unclear / other.

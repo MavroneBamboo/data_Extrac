@@ -208,8 +208,8 @@ public partial class MainWindow : Window
                     foreach (var record in extracted) Records.Add(record);
                     ok++;
                     _log.Write($"Document processed: {extension}; {extracted.Count} form(s) found; {learnedSuggestions} high-confidence learned subject suggestion(s) applied; {recalled} exact-source reviewer correction(s) recalled; methods: {string.Join(", ", extracted.Select(r => r.ExtractionMethod).Distinct())}.");
-                    var offeredCounts = new[] { "G1", "G2", "G3", "A LEVEL" }.Select(code => $"{code} {extracted.Count(r => r.CourseOffered.Equals(code, StringComparison.OrdinalIgnoreCase))}");
-                    var otherOrMissing = extracted.Count(r => r.CourseOffered is not ("G1" or "G2" or "G3" or "A LEVEL"));
+                    var offeredCounts = new[] { "G1", "G2", "G3", "A LEVEL", "WPLN" }.Select(code => $"{code} {extracted.Count(r => LevelCode(r.CourseOffered) == code)}");
+                    var otherOrMissing = extracted.Count(r => !CourseOfferNormalizer.IsSupported(r.CourseOffered));
                     var decisionsRead = extracted.Count(r => r.AcceptanceDecision is "Accept" or "Reject");
                     var acceptCount = extracted.Count(r => r.AcceptanceDecision == "Accept");
                     var rejectCount = extracted.Count(r => r.AcceptanceDecision == "Reject");
@@ -267,13 +267,14 @@ public partial class MainWindow : Window
         AcceptedText.Text = Records.Count(record => DecisionCode(record.AcceptanceDecision) == "Accept").ToString("N0");
         RejectedText.Text = Records.Count(record => DecisionCode(record.AcceptanceDecision) == "Reject").ToString("N0");
         ReviewText.Text = pending.ToString("N0");
-        CoursesGrid.ItemsSource = new[] { "G2", "G3", "A LEVEL", "Unclear / other" }
-            .Select(level =>
+        CoursesGrid.ItemsSource = new (string Label, string Code)[]
+            { ("G2", "G2"), ("G3", "G3"), ("A LEVEL", "A LEVEL"), (CourseOfferNormalizer.WplnLabel, "WPLN"), ("Unclear / other", "") }
+            .Select(item =>
             {
-                var records = level == "Unclear / other"
-                    ? Records.Where(record => LevelCode(record.CourseOffered) is not ("G2" or "G3" or "A LEVEL")).ToList()
-                    : Records.Where(record => LevelCode(record.CourseOffered) == level).ToList();
-                return new CourseDecisionRow(level, records.Count,
+                var records = item.Code.Length == 0
+                    ? Records.Where(record => !CourseOfferNormalizer.IsClassified(record.CourseOffered)).ToList()
+                    : Records.Where(record => LevelCode(record.CourseOffered) == item.Code).ToList();
+                return new CourseDecisionRow(item.Label, item.Code, records.Count,
                     records.Count(record => DecisionCode(record.AcceptanceDecision) == "Accept"),
                     records.Count(record => DecisionCode(record.AcceptanceDecision) == "Reject"),
                     records.Count(record => DecisionCode(record.AcceptanceDecision) == "Unclear"),
@@ -299,10 +300,10 @@ public partial class MainWindow : Window
             .SelectMany(group => group.OrderBy(item => item.Slot).Skip(1)).ToList();
         var duplicateFormCount = Records.Count(record => SubjectNormalizer.GetDuplicateSubjectSlots(
             record.SubjectChoices, LevelCode(record.CourseOffered), record.GuideVersion).Count > 0);
-        var subjectsWithoutCourseLevel = subjectEntries.Count(item => item.Level is not ("G2" or "G3" or "A LEVEL"));
+        var subjectsWithoutCourseLevel = subjectEntries.Count(item => item.Level is not ("G2" or "G3" or "A LEVEL" or "WPLN"));
         SubjectReviewText.Text = unrecognizedSubjects == 0
-            ? $"All extracted subject text matched a known label; {subjectsWithoutCourseLevel:N0} item(s) have no G2/G3/A LEVEL classification. Verify pending forms before relying on totals."
-            : $"{unrecognizedSubjects:N0} unrecognized candidate(s) are grouped below rather than shown as subject names; {subjectsWithoutCourseLevel:N0} candidate(s) have no G2/G3/A LEVEL classification. Verify them in the record review.";
+            ? $"All extracted subject text matched a known label; {subjectsWithoutCourseLevel:N0} item(s) have no recognized course classification. Verify pending forms before relying on totals."
+            : $"{unrecognizedSubjects:N0} unrecognized candidate(s) are grouped below rather than shown as subject names; {subjectsWithoutCourseLevel:N0} candidate(s) have no recognized course classification. Verify them in the record review.";
 
         var subjectCounts = subjectEntries.Where(item => item.IsRecognized)
             .Select(item => (item.RecordId, Subject: item.Subject!, item.Level,
@@ -311,7 +312,8 @@ public partial class MainWindow : Window
             .Select(group => new SubjectLevelRow(group.Key.Subject, group.Key.Category,
                 group.Count(item => item.Level == "G2"), group.Count(item => item.Level == "G3"),
                 group.Count(item => item.Level == "A LEVEL"),
-                group.Count(item => item.Level is not ("G2" or "G3" or "A LEVEL"))))
+                group.Count(item => item.Level == "WPLN"),
+                group.Count(item => item.Level is not ("G2" or "G3" or "A LEVEL" or "WPLN"))))
             .OrderByDescending(row => row.Total)
             .ThenBy(row => row.Subject, StringComparer.OrdinalIgnoreCase).ToList();
         if (unrecognizedEntries.Count > 0)
@@ -320,7 +322,8 @@ public partial class MainWindow : Window
                 unrecognizedEntries.Count(item => item.Level == "G2"),
                 unrecognizedEntries.Count(item => item.Level == "G3"),
                 unrecognizedEntries.Count(item => item.Level == "A LEVEL"),
-                unrecognizedEntries.Count(item => item.Level is not ("G2" or "G3" or "A LEVEL"))));
+                unrecognizedEntries.Count(item => item.Level == "WPLN"),
+                unrecognizedEntries.Count(item => item.Level is not ("G2" or "G3" or "A LEVEL" or "WPLN"))));
         }
         if (duplicateEntries.Count > 0)
         {
@@ -328,12 +331,14 @@ public partial class MainWindow : Window
                 duplicateEntries.Count(item => item.Level == "G2"),
                 duplicateEntries.Count(item => item.Level == "G3"),
                 duplicateEntries.Count(item => item.Level == "A LEVEL"),
-                duplicateEntries.Count(item => item.Level is not ("G2" or "G3" or "A LEVEL"))));
+                duplicateEntries.Count(item => item.Level == "WPLN"),
+                duplicateEntries.Count(item => item.Level is not ("G2" or "G3" or "A LEVEL" or "WPLN"))));
         }
         subjectCounts.Add(new SubjectLevelRow("TOTAL SUBJECTS", "All subjects",
             subjectCounts.Where(row => !row.IsDuplicateWarning).Sum(row => row.G2),
             subjectCounts.Where(row => !row.IsDuplicateWarning).Sum(row => row.G3),
             subjectCounts.Where(row => !row.IsDuplicateWarning).Sum(row => row.ALevel),
+            subjectCounts.Where(row => !row.IsDuplicateWarning).Sum(row => row.Wpln),
             subjectCounts.Where(row => !row.IsDuplicateWarning).Sum(row => row.Unclear)));
         var expectedAccepted = Records.Count(record => DecisionCode(record.AcceptanceDecision) == "Accept");
         var totalSubjectSelections = subjectCounts[^1].Total;
@@ -403,7 +408,7 @@ public partial class MainWindow : Window
         {
             var recordLevel = LevelCode(record.CourseOffered);
             var levelMatches = level == "Unclear"
-                ? recordLevel is not ("G2" or "G3" or "A LEVEL")
+                ? recordLevel is not ("G2" or "G3" or "A LEVEL" or "WPLN")
                 : recordLevel == level;
             if (!levelMatches) return false;
             if (row.IsDuplicateWarning)
@@ -430,7 +435,7 @@ public partial class MainWindow : Window
     private async void CourseCount_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: CourseDecisionRow row, Tag: string kind }) return;
-        var expectedLevel = row.Level == "Unclear / other" ? "" : row.Level;
+        var expectedLevel = row.CourseCode;
         var matching = Records.Where(record => LevelCode(record.CourseOffered) == expectedLevel && (kind switch
         {
             "Offered" => true,
@@ -710,10 +715,7 @@ public partial class MainWindow : Window
 
     private static string LevelCode(string? value)
     {
-        var normalized = (value ?? "").Trim().ToUpperInvariant().Replace('-', ' ');
-        if (System.Text.RegularExpressions.Regex.IsMatch(normalized, @"\bA\s*LEVEL\b")) return "A LEVEL";
-        var match = System.Text.RegularExpressions.Regex.Match(normalized, @"\bG\s*([123])\b");
-        return match.Success ? "G" + match.Groups[1].Value : "";
+        return CourseOfferNormalizer.Code(value);
     }
 
     private static string DecisionCode(string? value)
@@ -956,10 +958,10 @@ public partial class MainWindow : Window
     }
 
     private static string Csv(string value) => "\"" + (value ?? "").Replace("\"", "\"\"") + "\"";
-    private sealed record CourseDecisionRow(string Level, int Offered, int Accepted, int Rejected, int Unclear, int Pending);
-    private sealed record SubjectLevelRow(string Subject, string Category, int G2, int G3, int ALevel, int Unclear)
+    private sealed record CourseDecisionRow(string Level, string CourseCode, int Offered, int Accepted, int Rejected, int Unclear, int Pending);
+    private sealed record SubjectLevelRow(string Subject, string Category, int G2, int G3, int ALevel, int Wpln, int Unclear)
     {
-        public int Total => G2 + G3 + ALevel + Unclear;
+        public int Total => G2 + G3 + ALevel + Wpln + Unclear;
         public bool IsTotal => Subject == "TOTAL SUBJECTS";
         public bool IsUnrecognized => Subject == "Unrecognized candidates (review)";
         public bool IsDuplicateWarning => Subject == "Duplicate selections (review)";

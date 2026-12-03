@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.31 — 2026-12-03
+
+- Recognize Work Place Literacy and Numeracy (WPLN) as a distinct Course Offered by Prison School value, including its acronym and common printed-name variants.
+- Add WPLN to course verification, dashboard and PDF offer counts, and subject-by-course summaries without grouping it under Unclear / other.
+
 ## 2.2.30 — 2026-12-03
 
 - Restored the complete 2.2.27 feature baseline: live extraction progress, version and app branding, record search, clickable dashboard review queues, subject totals and duplicate warnings, monitor-aware sizing, and full-page review navigation.

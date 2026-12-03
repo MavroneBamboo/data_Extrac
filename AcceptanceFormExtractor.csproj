@@ -9,10 +9,10 @@
     <ApplicationIcon>Assets\DataExtractor.ico</ApplicationIcon>
     <AssemblyName>AcceptanceFormExtractor</AssemblyName>
     <RootNamespace>AcceptanceFormExtractor</RootNamespace>
-    <Version>2.2.30</Version>
-    <AssemblyVersion>2.2.30.0</AssemblyVersion>
-    <FileVersion>2.2.30.0</FileVersion>
-    <InformationalVersion>2.2.30</InformationalVersion>
+    <Version>2.2.31</Version>
+    <AssemblyVersion>2.2.31.0</AssemblyVersion>
+    <FileVersion>2.2.31.0</FileVersion>
+    <InformationalVersion>2.2.31</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>Acceptance Form Extractor</Product>
   </PropertyGroup>

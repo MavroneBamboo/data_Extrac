@@ -35,7 +35,7 @@ public static class ReviewStatusEvaluator
     private static bool HasRequiredCourseAndDecision(StudentRecord record)
     {
         var level = (record.CourseOffered ?? "").Trim().ToUpperInvariant();
-        var supportedLevel = level is "G1" or "G2" or "G3" or "A LEVEL";
+        var supportedLevel = CourseOfferNormalizer.IsSupported(level);
         var decision = record.AcceptanceDecision is "Accept" or "Reject";
         return supportedLevel && decision;
     }

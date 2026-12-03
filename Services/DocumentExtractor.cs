@@ -884,17 +884,17 @@ public sealed class DocumentExtractor
     private static string GetCourseOffered(string text)
     {
         var value = GetField(text, "Course Offered by Prison School", "Subject Choices");
-        var offeredCode = NormalizeCourseOffered(value);
+        var offeredCode = CourseOfferNormalizer.NormalizeCell(value, offeredCell: true);
         if (offeredCode.Length > 0) return offeredCode;
-        if (Regex.IsMatch(value, @"(?i)^\s*LEVEL\s*$")) return "A LEVEL";
 
         // Scanned copies often split or partially lose this printed label. Limit
         // fallback to the text between Course Applied and Subject Choices, then
         // take the last G1/G2/G3 token so Course Applied is not mistaken for it.
         var section = GetField(text, "Course Applied", "Subject Choices");
-        offeredCode = NormalizeCourseOffered(section);
+        offeredCode = CourseOfferNormalizer.Normalize(section);
         if (offeredCode.Length > 0)
         {
+            if (offeredCode == CourseOfferNormalizer.WplnLabel) return "";
             var levels = Regex.Matches(section, @"(?i)\bG\s*([123])\b");
             if (offeredCode == "A LEVEL" || levels.Count >= 2) return offeredCode;
         }
@@ -910,28 +910,12 @@ public sealed class DocumentExtractor
 
     private static string NormalizeCourseOffered(string value)
     {
-        if (Regex.IsMatch(value ?? "", @"(?i)\bA\s*[- ]?\s*LEVEL\b")) return "A LEVEL";
-        var offered = Regex.Match(value ?? "", @"(?i)\bG\s*([123])\b");
-        return offered.Success ? "G" + offered.Groups[1].Value : "";
+        return CourseOfferNormalizer.Normalize(value);
     }
 
     private static string NormalizeCourseOfferedCell(string value, bool offeredCell = false)
     {
-        var normalized = NormalizeCourseOffered(value);
-        if (normalized.Length > 0) return normalized;
-        var courseCellContext = offeredCell || Regex.IsMatch(value ?? "", @"(?i)course\s+offered|prison\s+school|\boffered\b");
-        if (courseCellContext)
-        {
-            // In this fixed printed cell, OCR often mistakes the letter G for 6
-            // (for example, "G2" becomes "62"). Do not apply this to general
-            // page text, where a bare number could be unrelated data.
-            var confusedLevel = Regex.Match(value ?? "", @"(?i)(?<![\p{L}\p{N}])6\s*([123])(?!\d)");
-            if (confusedLevel.Success) return "G" + confusedLevel.Groups[1].Value;
-        }
-        var hasLevel = Regex.IsMatch(value ?? "", @"(?i)\bLEVEL\b");
-        var hasGLevel = Regex.IsMatch(value ?? "", @"(?i)\bG\s*[123]\b");
-        var hasOfferLabel = courseCellContext;
-        return hasLevel && !hasGLevel && (offeredCell || hasOfferLabel) ? "A LEVEL" : "";
+        return CourseOfferNormalizer.NormalizeCell(value, offeredCell);
     }
 
     private static string LabelPattern(string label) => string.Join(@"\s+", label.Split(' ').Select(Regex.Escape));

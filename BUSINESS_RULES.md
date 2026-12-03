@@ -16,6 +16,8 @@ Identify files by content hash, forms by file hash and applicant-page identity, 
 
 Extract Institution, Correctional Unit, Name, Prison Number, Course Applied and Course Offered from their own labeled cells. Use label anchors and table geometry, not flattened text order. A wrapped name remains within its cell. Preserve raw and corrected text separately. Course Offered by Prison School governs report grouping; never substitute Course Applied when offered is missing. Display G2, G3 and A LEVEL, plus an explicit unresolved bucket. Preserve unexpected levels for review rather than silently dropping records. Consolidate A-level tracks for reporting but retain track metadata when evidenced.
 
+The offered-course catalog also includes **Work Place Literacy and Numeracy (WPLN)**. Normalize the full name and acronym to this distinct value, preserve it through review and correction recall, and report it separately from G2/G3/A LEVEL and unresolved offers. Do not classify WPLN as G2 or G3 based on its subjects.
+
 ## BR03 - Versioned subject guides
 
 The two page-2 guides differ; one universal hard-coded catalog is incorrect.

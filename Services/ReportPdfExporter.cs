@@ -20,14 +20,15 @@ public static class ReportPdfExporter
         var records = sourceRecords.ToList();
         if (records.Count == 0) throw new InvalidOperationException("There are no extracted forms to report.");
 
-        var courses = new[] { "G2", "G3", "A LEVEL", "Unclear / other" }
-            .Select(level =>
+        var courses = new (string Label, string Code)[]
+            { ("G2", "G2"), ("G3", "G3"), ("A LEVEL", "A LEVEL"), (CourseOfferNormalizer.WplnLabel, "WPLN"), ("Unclear / other", "") }
+            .Select(course =>
             {
-                var group = records.Where(record => level == "Unclear / other"
-                    ? Level(record.CourseOffered) is not ("G2" or "G3" or "A LEVEL")
-                    : Level(record.CourseOffered) == level).ToList();
+                var group = records.Where(record => course.Code.Length == 0
+                    ? !CourseOfferNormalizer.IsClassified(record.CourseOffered)
+                    : Level(record.CourseOffered) == course.Code).ToList();
                 var inferred = group.Count(record => Decision(record.AcceptanceDecision) == "Unclear" && string.IsNullOrWhiteSpace(record.SubjectChoices));
-                return new CourseRow(level, group.Count,
+                return new CourseRow(course.Label, group.Count,
                     group.Count(record => Decision(record.AcceptanceDecision) == "Accept"),
                     group.Count(record => Decision(record.AcceptanceDecision) == "Reject"),
                     inferred,
@@ -37,7 +38,7 @@ public static class ReportPdfExporter
         var subjects = records.SelectMany(record =>
         {
             var level = Level(record.CourseOffered);
-            if (level is not ("G2" or "G3" or "A LEVEL")) return Enumerable.Empty<(Guid Id, string Level, string Subject, string Category)>();
+            if (level is not ("G2" or "G3" or "A LEVEL" or "WPLN")) return Enumerable.Empty<(Guid Id, string Level, string Subject, string Category)>();
             var raw = (record.SubjectChoices ?? "").Split([';', '\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             return raw.Select((value, index) => SubjectNormalizer.Normalize(value, level, ExtractSlot(value, index + 1), record.GuideVersion))
                 .Where(subject => subject is not null)
@@ -46,14 +47,14 @@ public static class ReportPdfExporter
           .GroupBy(item => (item.Subject, item.Category))
           .Select(group => new SubjectRow(group.Key.Subject, group.Key.Category,
               group.Count(item => item.Level == "G2"), group.Count(item => item.Level == "G3"),
-              group.Count(item => item.Level == "A LEVEL")))
+              group.Count(item => item.Level == "A LEVEL"), group.Count(item => item.Level == "WPLN")))
           .OrderByDescending(row => row.All).ThenBy(row => row.Subject, StringComparer.OrdinalIgnoreCase).ToList();
 
         var unrecognized = records.SelectMany(record => (record.SubjectChoices ?? "")
                 .Split([';', '\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
                 .Select((value, index) => (record.Id, Level: Level(record.CourseOffered), Subject: SubjectNormalizer.Normalize(value, Level(record.CourseOffered), ExtractSlot(value, index + 1), record.GuideVersion))))
             .Count(item => item.Subject is null);
-        var subjectsWithoutCourseLevel = records.Where(record => Level(record.CourseOffered) is not ("G2" or "G3" or "A LEVEL"))
+        var subjectsWithoutCourseLevel = records.Where(record => Level(record.CourseOffered) is not ("G2" or "G3" or "A LEVEL" or "WPLN"))
             .Sum(record => (record.SubjectChoices ?? "").Split([';', '\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Length);        var sourceCount = records.Select(record => record.SourceFile).Where(value => !string.IsNullOrWhiteSpace(value))
             .Distinct(StringComparer.OrdinalIgnoreCase).Count();
 
@@ -135,9 +136,9 @@ public static class ReportPdfExporter
         page.Text(Margin, 101, "Counts are forms per subject row. Levels follow Course Offered by Prison School.", 9, Muted);
         var rows = subjects.Select(item => new[]
         {
-            item.Subject, item.Category, item.G2.ToString("N0"), item.G3.ToString("N0"), item.ALevel.ToString("N0"), item.All.ToString("N0")
+            item.Subject, item.Category, item.G2.ToString("N0"), item.G3.ToString("N0"), item.ALevel.ToString("N0"), item.Wpln.ToString("N0"), item.All.ToString("N0")
         }).ToList();
-        DrawTable(page, 118, ["Subject", "Type", "G2", "G3", "A LEVEL", "All levels"], [190, 78, 46, 46, 58, 70], rows, [2, 3, 4, 5], 25, 9);
+        DrawTable(page, 118, ["Subject", "Type", "G2", "G3", "A LEVEL", "WPLN", "All levels"], [175, 72, 43, 43, 58, 50, 66], rows, [2, 3, 4, 5, 6], 25, 9);
 
         var tableBottom = 118 + 26 + rows.Count * 25;
         var notesTop = Math.Min(tableBottom + 18, 730);
@@ -156,7 +157,7 @@ public static class ReportPdfExporter
         var noteLines = new[]
         {
             $"Unrecognized subject candidates excluded from subject totals: {unrecognized:N0}.",
-            $"Subject entries without a classified G2, G3, or A LEVEL offer: {subjectsWithoutCourseLevel:N0}.",
+            $"Subject entries without a recognized course offer: {subjectsWithoutCourseLevel:N0}.",
             detailsLine,
             "Blank subject boxes are excluded from subject totals. Rejected-inference counts are shown separately on page 1."
         }.SelectMany(line => Wrap(line, 118)).ToList();
@@ -199,10 +200,8 @@ public static class ReportPdfExporter
 
     private static string Level(string? value)
     {
-        var normalized = (value ?? "").Trim().ToUpperInvariant().Replace('-', ' ');
-        if (System.Text.RegularExpressions.Regex.IsMatch(normalized, @"\bA\s*LEVEL\b")) return "A LEVEL";
-        var match = System.Text.RegularExpressions.Regex.Match(normalized, @"\bG\s*([123])\b");
-        return match.Success ? "G" + match.Groups[1].Value : "Unclear / other";
+        var code = CourseOfferNormalizer.Code(value);
+        return code.Length == 0 ? "Unclear / other" : code;
     }
 
     private static string Decision(string? value) => value?.Trim().ToUpperInvariant() switch
@@ -287,9 +286,9 @@ public static class ReportPdfExporter
     private static byte[] Ascii(string value) => Encoding.ASCII.GetBytes(value);
 
     private sealed record CourseRow(string Level, int Forms, int Accepted, int RejectedMarked, int RejectedInferred, int Unclear);
-    private sealed record SubjectRow(string Subject, string Category, int G2, int G3, int ALevel)
+    private sealed record SubjectRow(string Subject, string Category, int G2, int G3, int ALevel, int Wpln)
     {
-        public int All => G2 + G3 + ALevel;
+        public int All => G2 + G3 + ALevel + Wpln;
     }
 
     private sealed class PdfCanvas
