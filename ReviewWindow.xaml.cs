@@ -20,6 +20,7 @@ public partial class ReviewWindow : Window
     public string[] ReviewedSlots { get; private set; } = new string[6];
     public string[] ReviewedSlotStates { get; private set; } = new string[6];
     public bool ReviewNextRequested { get; private set; }
+    public bool ExcludeGuidePage { get; private set; }
     public bool ReviewPreviousRequested { get; private set; }
     public string OriginalSubjects => _beforeSubjects;
     public string OriginalDecision => _beforeDecision;
@@ -29,6 +30,7 @@ public partial class ReviewWindow : Window
         string? focusSubject = null, bool focusUnrecognized = false, string? queueLabel = null, string? focusField = null)
     {
         InitializeComponent();
+        GuidePageCheckBox.IsEnabled = record.FirstPage > 0;
         _record = record;
         _beforeSubjects = record.SubjectChoices;
         _beforeDecision = record.AcceptanceDecision;
@@ -221,6 +223,15 @@ public partial class ReviewWindow : Window
 
     private void ConfirmReview(bool reviewNext = false, bool reviewPrevious = false)
     {
+        if (GuidePageCheckBox.IsChecked == true)
+        {
+            if (MessageBox.Show(this, $"Remove the extracted record for PDF page {_record.FirstPage} as a subject guide?",
+                    "Confirm guide page", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            ExcludeGuidePage = true;
+            ReviewNextRequested = reviewNext;
+            DialogResult = true;
+            return;
+        }
         if (ComparedCheckBox.IsChecked != true)
         {
             MessageBox.Show(this, "Compare the extracted fields with the source form, then check the confirmation box.",

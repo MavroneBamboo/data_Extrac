@@ -11,6 +11,7 @@ public sealed class StudentRecord : INotifyPropertyChanged
     private string _acceptanceDecision = "Unclear", _witnessName = "", _reviewStatus = "Needs review";
     private string _applicantDate = "", _witnessDate = "";
     public Guid Id { get; set; } = Guid.NewGuid();
+    [JsonIgnore] public int SerialNumber { get; set; }
     public string SourceFile { get; set; } = "";
     public string SourcePath { get; set; } = "";
     public int FirstPage { get; set; }

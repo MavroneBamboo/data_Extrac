@@ -309,27 +309,10 @@ public sealed class DocumentExtractor
 
         try
         {
-            var skipRepeatedGuidePages = pagesPerForm is 0 or 2;
+
             for (var pageNo = 1; pageNo <= count; pageNo++)
             {
                 token.ThrowIfCancellationRequested();
-                if (skipRepeatedGuidePages && pageNo % 2 == 0)
-                {
-                    if (pageNo == 2)
-                    {
-                        var guideText = pdf.GetPage(pageNo).Text ?? "";
-                        if (guideText.Length < 120 && renderedPdf is not null && ocr is not null)
-                        {
-                            var recognizedGuide = await RecognizePageAsync(renderedPdf, ocr, pageNo - 1, token);
-                            if (recognizedGuide.Text.Length > guideText.Length) guideText = recognizedGuide.Text;
-                        }
-                        documentGuideVersion = GuideVersionDetector.Detect(guideText);
-                        log.Write($"Typed guide classification: {documentGuideVersion}.");
-                    }
-                    pages.Add(new PageText(pageNo, "", "Repeated typed subject guide skipped", GuideVersion: documentGuideVersion));
-                    progress?.Report(new ExtractionProgress((int)Math.Round(pageNo * 60.0 / count), $"Reading PDF page {pageNo:N0} of {count:N0}"));
-                    continue;
-                }
                 var embedded = pdf.GetPage(pageNo).Text ?? "";
                 var recognizedPage = renderedPdf is not null && ocr is not null
                     ? await RecognizePageAsync(renderedPdf, ocr, pageNo - 1, token)
@@ -337,6 +320,17 @@ public sealed class DocumentExtractor
                 var recognized = recognizedPage?.Text ?? "";
                 var useOcr = recognized.Length > embedded.Length;
                 var text = useOcr ? recognized : embedded;
+                var applicant = IsFormStart(embedded) || IsFormStart(recognized);
+                var guide = GuideVersionDetector.Detect(embedded);
+                if (guide == "unresolved") guide = GuideVersionDetector.Detect(recognized);
+                if (!applicant && guide != "unresolved")
+                {
+                    documentGuideVersion = guide;
+                    log.Write($"PDF page {pageNo}/{count}: subject guide skipped.");
+                    progress?.Report(new ExtractionProgress((int)Math.Round(pageNo * 60.0 / count), $"Reading PDF page {pageNo:N0} of {count:N0}"));
+                    continue;
+                }
+
                 pages.Add(new PageText(pageNo, text, useOcr ? "Windows OCR" : "PDF text",
                     SpatialFields: useOcr ? recognizedPage?.Fields : null, GuideVersion: documentGuideVersion));
                 log.Write($"PDF page {pageNo}/{count}: {(useOcr ? "OCR" : "embedded text")}, {Math.Max(embedded.Length, recognized.Length)} characters.");
@@ -346,9 +340,9 @@ public sealed class DocumentExtractor
         finally { GC.KeepAlive(renderedPdf); }
 
         if (documentGuideVersion != "unresolved")
-            pages = pages.Select(page => page.PageNo % 2 == 1 ? page with { GuideVersion = documentGuideVersion } : page).ToList();
+            pages = pages.Select(page => page.GuideVersion == "unresolved" ? page with { GuideVersion = documentGuideVersion } : page).ToList();
 
-        var effectivePagesPerForm = pagesPerForm > 0 ? pagesPerForm : count % 2 == 0 ? 2 : 0;
+        var effectivePagesPerForm = Math.Max(1, pagesPerForm);
         var groups = GroupForms(pages, effectivePagesPerForm);
         log.Write($"PDF segmentation completed: {count} page(s), {groups.Count} form(s).");
         if (renderedPdf is not null && ocr is not null)
@@ -674,32 +668,21 @@ public sealed class DocumentExtractor
     private static List<List<PageText>> GroupForms(List<PageText> pages, int pagesPerForm)
     {
         if (pages.Count == 0) return [];
-        if (pagesPerForm > 0) return pages.Chunk(pagesPerForm).Select(chunk => chunk.ToList()).ToList();
-        var starts = pages.Select((page, index) => (page, index))
-            .Where(item => IsFormStart(item.page.Text)).Select(item => item.index).ToList();
-        // This template is two pages per student. If OCR sees most, but not all,
-        // of the repeated front-page headings on a consistent page cadence, use
-        // the document's page pairs so missed headings cannot merge adjacent forms.
-        var expectedPairs = pages.Count / 2;
-        if (pages.Count % 2 == 0 && expectedPairs > 0 &&
-            starts.Count >= Math.Ceiling(expectedPairs * 0.70) &&
-            starts.All(index => index % 2 == starts[0] % 2))
+        var groups = new List<List<PageText>>();
+        foreach (var page in pages)
         {
-            return pages.Chunk(2).Select(chunk => chunk.ToList()).ToList();
+            if (groups.Count == 0 || groups[^1].Count >= pagesPerForm || IsFormStart(page.Text))
+                groups.Add([]);
+            groups[^1].Add(page);
         }
-        if (starts.Count == 0 || starts[0] != 0) starts.Insert(0, 0);
-        return starts.Distinct().Order().Select((start, index) =>
-        {
-            var end = index + 1 < starts.Count ? starts[index + 1] : pages.Count;
-            return pages.Skip(start).Take(end - start).ToList();
-        }).Where(group => group.Count > 0).ToList();
+        return groups;
     }
 
     private static bool IsFormStart(string text)
     {
         var value = Normalize(text).ToUpperInvariant();
         return value.Contains("ACCEPTANCE") && value.Contains("COURSE OFFERED") ||
-               value.Contains("PRISON SCHOOL") && value.Contains("ACCEPTANCE");
+               Regex.IsMatch(value, @"\bPRISON\s+NO\b") || (value.Contains("INSTITUTION") && value.Contains("CORRECTIONAL UNIT")) || value.Contains("SIGNATURE OF APPLICANT");
     }
 
     private static StudentRecord ParseForm(IReadOnlyList<PageText> pages, string fileName, string sourcePath)

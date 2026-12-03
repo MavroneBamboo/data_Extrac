@@ -55,6 +55,7 @@
               <ComboBox x:Name="DecisionBox" Height="38" Margin="0,5,0,8"/>
               <TextBlock x:Name="BlankSubjectHint" Text="No subject choices were extracted. Blank subject choices can be a clue, but verify the accept/reject mark on the form." TextWrapping="Wrap" Foreground="#8A5B00" Background="#FFF7E6" Padding="10" Margin="0,0,0,10" Visibility="Collapsed"/>
               <CheckBox x:Name="ComparedCheckBox" Content="I compared these values with the source form" Foreground="{StaticResource Ink}" Margin="0,4,0,0"/>
+              <CheckBox x:Name="GuidePageCheckBox" Content="This source page is the page 2 subject guide" Margin="0,8,0,0"/>
             </StackPanel>
           </Border>
           <TextBlock Text="Verified records are used in the course, decision, and subject totals. Unverified forms remain in Needs review." TextWrapping="Wrap" Foreground="{StaticResource Muted}" FontSize="11" Margin="4,0,4,12"/>

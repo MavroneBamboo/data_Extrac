@@ -200,6 +200,15 @@ public partial class MainWindow : Window
                     SetExtractionProgress(documentIndex, paths.Length, new ExtractionProgress(0, $"Starting document {documentIndex + 1:N0} of {paths.Length:N0}"));
                     var documentProgress = new Progress<ExtractionProgress>(item => SetExtractionProgress(documentIndex, paths.Length, item));
                     var extracted = await _extractor.ExtractAsync(path, pagesPerForm, CancellationToken.None, documentProgress);
+                    if (extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase) && Directory.Exists(GuideExclusionsDirectory))
+                    {
+                        var exclusionsPath = await Task.Run(() => GuideExclusionsPath(path));
+                        if (File.Exists(exclusionsPath))
+                        {
+                            var excluded = (await File.ReadAllLinesAsync(exclusionsPath)).ToHashSet(StringComparer.Ordinal);
+                            extracted = extracted.Where(record => !excluded.Contains(record.FirstPage.ToString(System.Globalization.CultureInfo.InvariantCulture))).ToList();
+                        }
+                    }
                     var learnedSuggestions = extracted.Sum(SubjectNormalizer.ApplyAutomaticSuggestions);
                     var recalled = 0;
                     foreach (var record in extracted)
@@ -257,6 +266,9 @@ public partial class MainWindow : Window
 
     private void RefreshDashboard()
     {
+        for (var index = 0; index < Records.Count; index++)
+            Records[index].SerialNumber = index + 1;
+        _recordsView?.Refresh();
         TotalText.Text = Records.Count.ToString("N0");
         var verified = Records.Where(IsVerified).ToList();
         var pending = Records.Count - verified.Count;
@@ -606,6 +618,25 @@ public partial class MainWindow : Window
         var originalReviewStatus = record.ReviewStatus;
         var dialog = new ReviewWindow(record, focusedPreview, fullPagePreview, focusSubject, focusUnrecognized, queueLabel, focusField) { Owner = this };
         if (dialog.ShowDialog() != true) return ReviewNavigation.Stop;
+        if (dialog.ExcludeGuidePage)
+        {
+            try
+            {
+                var exclusionsPath = await Task.Run(() => GuideExclusionsPath(sourcePath));
+                Directory.CreateDirectory(GuideExclusionsDirectory);
+                await File.AppendAllLinesAsync(exclusionsPath, [record.FirstPage.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"Could not save the guide exclusion ({ex.GetType().Name}).", "Guide page", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return ReviewNavigation.Stop;
+            }
+            Records.Remove(record);
+            SaveRecords();
+            RefreshDashboard();
+            StatusText.Text = $"Subject guide page {record.FirstPage} removed from extracted records.";
+            return dialog.ReviewNextRequested ? ReviewNavigation.Next : ReviewNavigation.Stop;
+        }
         var courseCorrected = !string.Equals(dialog.OriginalCourseOffered, record.CourseOffered, StringComparison.OrdinalIgnoreCase);
         int queued;
         try
@@ -787,10 +818,11 @@ public partial class MainWindow : Window
         }
         var dialog = new SaveFileDialog { Title = "Export verified form data", Filter = "CSV file (*.csv)|*.csv", FileName = "AcceptanceFormData.csv", AddExtension = true };
         if (dialog.ShowDialog(this) != true) return;
-        var columns = new[] { "Source file", "First page", "Last page", "Institution", "Correctional unit", "Student name", "Prison number", "Course applied", "Course offered", "Subject choices", "Requests / appeals", "Acceptance decision", "Applicant date", "Witness", "Witness date", "Extraction method", "Field coverage", "Subject OCR confidence", "Review status" };
+        var columns = new[] { "S/N", "Source file", "First page", "Last page", "Institution", "Correctional unit", "Student name", "Prison number", "Course applied", "Course offered", "Subject choices", "Requests / appeals", "Acceptance decision", "Applicant date", "Witness", "Witness date", "Extraction method", "Field coverage", "Subject OCR confidence", "Review status" };
         var lines = new List<string> { string.Join(",", columns.Select(Csv)) };
         lines.AddRange(verified.Select(record => string.Join(",", new[]
         {
+            record.SerialNumber.ToString(System.Globalization.CultureInfo.InvariantCulture),
             record.SourceFile, record.FirstPage.ToString(), record.LastPage.ToString(), record.Institution, record.CorrectionalUnit,
             record.StudentName, record.PrisonNumber, record.CourseApplied, record.CourseOffered, record.SubjectChoices,
             record.RequestsAppeals, record.AcceptanceDecision, record.ApplicantDate, record.WitnessName, record.WitnessDate, record.ExtractionMethod,
@@ -958,6 +990,14 @@ public partial class MainWindow : Window
     }
 
     private static string Csv(string value) => "\"" + (value ?? "").Replace("\"", "\"\"") + "\"";
+    private string GuideExclusionsDirectory => Path.Combine(Path.GetDirectoryName(_dataPath)!, "guide-exclusions");
+
+    private string GuideExclusionsPath(string sourcePath)
+    {
+        using var stream = File.OpenRead(sourcePath);
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+        return Path.Combine(GuideExclusionsDirectory, hash + ".txt");
+    }
     private sealed record CourseDecisionRow(string Level, string CourseCode, int Offered, int Accepted, int Rejected, int Unclear, int Pending);
     private sealed record SubjectLevelRow(string Subject, string Category, int G2, int G3, int ALevel, int Wpln, int Unclear)
     {

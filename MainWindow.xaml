@@ -72,6 +72,7 @@
           </Grid>
           <DataGrid x:Name="RecordsGrid" Grid.Row="1" AutoGenerateColumns="False" CanUserAddRows="False" CanUserSortColumns="True" CanUserResizeColumns="True" IsReadOnly="True" SelectionMode="Single" SelectionUnit="FullRow" GridLinesVisibility="Horizontal" HeadersVisibility="Column" BorderThickness="0" RowHeight="36" AlternatingRowBackground="#FAFBFE">
             <DataGrid.Columns>
+  <DataGridTextColumn Header="S/N" Binding="{Binding SerialNumber}" Width="55"/>
   <DataGridTextColumn Header="Review" SortMemberPath="ReviewStatus" Binding="{Binding ReviewStatus}" Width="100"/>
   <DataGridTextColumn Header="Course offered" SortMemberPath="CourseOffered" Binding="{Binding CourseOffered}" Width="120"/>
   <DataGridTextColumn Header="Subject choices" SortMemberPath="SubjectChoices" Binding="{Binding SubjectChoices}" Width="190"/>
