@@ -16,8 +16,6 @@ os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
 
 import cv2
 import numpy as np
-import pypdfium2 as pdfium
-from paddleocr import TextRecognition
 
 
 def find_subject_rows(image: np.ndarray) -> list[tuple[int, int]]:
@@ -145,6 +143,9 @@ def main() -> int:
 
     # Prevent attempts to contact model hosts. The caller supplies the complete
     # local model directory so inference remains entirely on this device.
+    import pypdfium2 as pdfium
+    from paddleocr import TextRecognition
+
     model = TextRecognition(
         model_name="en_PP-OCRv5_mobile_rec",
         model_dir=model_dir,
